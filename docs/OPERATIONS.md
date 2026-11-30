@@ -56,7 +56,7 @@ Explicit YouTube playlists stay on the collection-capable built-in route.
 | YouTube | yt-dlp + yt-dlp-ejs + Deno + ffmpeg, plus matching Community post metadata | Videos, Shorts, clips, archived streams and explicit playlists. Community post image attachments and linked video when exposed |
 | Instagram | parth-dl, gallery-dl and yt-dlp | Public Reels, posts, shared links, and ordered mixed image/video carousels |
 | Snapchat | Exact Spotlight, Story and Highlight metadata, with CDN and HLS download | Spotlight videos and public story or highlight photos/videos, including a specific snap selected by the link |
-| Pinterest | Exact Pin Resource, gallery-dl or embedded page JSON + direct media/HLS | Images, GIFs, video, mixed carousels/Idea Pin pages and exposed audio blocks; no poster substitution |
+| Pinterest | Exact Pin Resource, gallery-dl or embedded page JSON + direct media/HLS | Images, GIFs, video, mixed carousels/Idea Pin pages and exposed audio blocks on every Pinterest country site (`pinterest.es`, `ru.pinterest.com`, …) and `pin.it`; no poster substitution |
 
 This is an implementation support matrix, **not a claim that every current URL was tested live**.
 Expired/deleted/private posts, unavailable music, DRM, unsupported page schemas and platform blocks can fail.
@@ -202,6 +202,10 @@ A Snapchat account adds nothing on a server. Snapchat plays private and friends-
 Export each file as for YouTube: private window, sign in, export the site's cookies in Netscape format, then close the window without logging out (logging out ends the session). Instagram may ask to confirm a sign-in used from another country, because Render runs in Frankfurt. If possible, sign in and export through a connection located in Germany, then approve "This was me" in the Instagram app if asked.
 
 The startup log reports each file as `missing`, `signed-out`, `signed-in` or `present` (Snapchat, state unknown). The check looks only at cookie names and Pinterest's non-secret `_auth` flag. Signed-in jobs on one platform start at least `ACCOUNT_SPACING_SECONDS` apart (default 5, at most 60), across worker processes, like a person opening links in turn; fallback routes of the same job do not wait again. When a post needs an account, the reply says whether the bot has a sign-in for that platform. It never asks users for cookies.
+
+### Checking sources without Telegram
+
+`python source_check.py <link> …` runs links through the real download path and prints the platform, items, resolution, audio and duration; `--mode mp3_320` checks the MP3 route. `python source_check.py --samples` checks one public sample of every media type of the four platforms (YouTube video, Shorts, Music and Community posts; Instagram reels, photos, mixed carousels and highlights; Snapchat Spotlights, stories and highlights; Pinterest video, image and Idea Pins). Replace a sample in `SAMPLES` when its post disappears. In GitHub, **Actions → Source check → Run workflow** does the same from a datacenter address like Render's (leave the links empty for the samples); pushing to a `source-check/…` branch also runs it. YouTube there meets the bot check, because the owner's sign-in exists only on Render.
 
 ### Extractor updates
 

@@ -67,6 +67,15 @@ class ErrorTextTests(unittest.TestCase):
         self.assertIn('unavailable', bot.friendly_error('pinterest', RuntimeError('HTTP Error 404.')))
         self.assertFalse(bot.http_status('https://cdn.example/404/a.mp4 failed', 404))
 
+    def test_instagram_stories_without_a_sign_in_say_so(self):
+        import os
+        error = RuntimeError('ERROR: [instagram:story] 18032893448824228: Unable to download webpage: '
+                             'HTTP Error 429: Too Many Requests')
+        with patch.dict(os.environ, {'INSTAGRAM_COOKIE_FILE': ''}):
+            reply = bot.friendly_error('instagram', error)
+        self.assertIn('stories and highlights open only with the bot’s Instagram sign-in', reply)
+        self.assertNotIn('rate-limited', reply)
+
     def test_worker_categories_ignore_status_digits_in_ids(self):
         from download_worker import failure_category
 

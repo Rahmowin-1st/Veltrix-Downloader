@@ -50,7 +50,7 @@ from transfer import TransferLimit
 from vidfetch_provider import VidFetchQuotaExceeded
 
 load_dotenv()
-VERSION = "10.4.0"
+VERSION = "10.6.0"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 TELEGRAM_RELAY_BASE = os.getenv('TELEGRAM_RELAY_BASE', '').strip().rstrip('/')
 if TELEGRAM_RELAY_BASE == '0':
@@ -2094,6 +2094,13 @@ def friendly_error(platform: str, exc: Exception) -> str:
         return f'{label}: this live stream has not finished yet. Send the link again after it ends.'
     if 'original file exceeds the telegram upload limit' in low:
         return 'This original file exceeds Telegram’s upload limit. Send the link on its own to try playable parts.'
+    if platform == 'instagram' and re.search(r'instagram:(?:story|highlight)|/stories/', low):
+        # Instagram shows stories and highlights to a server only with an
+        # account; without one it answers 429 or a login page.
+        from source_auth import cookie_state
+        if cookie_state('INSTAGRAM') != 'signed-in':
+            return ('Instagram: stories and highlights open only with the bot’s Instagram sign-in, which is not '
+                    'set up yet. Posts, Reels and carousels work without it.')
     if platform == 'youtube' and YT_SESSION_LIMIT_RE.search(text):
         return 'YouTube: YouTube is temporarily limiting the bot’s requests. Please try again in about an hour.'
     if platform == 'youtube' and ('requested format is not available' in low or 'challenge solving failed' in low):
