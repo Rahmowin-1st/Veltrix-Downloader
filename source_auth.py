@@ -9,7 +9,17 @@ import time
 from pathlib import Path
 
 
-PLATFORMS = ('YOUTUBE', 'INSTAGRAM', 'PINTEREST', 'SNAPCHAT')
+PLATFORMS = ('YOUTUBE', 'INSTAGRAM', 'PINTEREST', 'SNAPCHAT',
+             'TIKTOK', 'TWITTER', 'FACEBOOK', 'REDDIT', 'VK', 'VIMEO')
+# Cookies that exist only for a signed-in session on the newer platforms.
+_SESSION_COOKIES = {
+    'TIKTOK': ({'tiktok.com', 'www.tiktok.com'}, {'sessionid', 'sessionid_ss'}),
+    'TWITTER': ({'x.com', 'twitter.com'}, {'auth_token'}),
+    'FACEBOOK': ({'facebook.com', 'www.facebook.com'}, {'c_user'}),
+    'REDDIT': ({'reddit.com', 'www.reddit.com'}, {'reddit_session', 'token_v2'}),
+    'VK': ({'vk.com', 'vk.ru', 'login.vk.com'}, {'remixsid'}),
+    'VIMEO': ({'vimeo.com'}, {'vimeo'}),
+}
 _HEADERS = (b'# Netscape HTTP Cookie File', b'# HTTP Cookie File')
 # Render "Secret Files" are mounted read-only here, e.g. /etc/secrets/youtube_cookies.txt.
 SECRET_DIR = Path(os.getenv('SECRET_FILES_DIR', '/etc/secrets'))
@@ -76,6 +86,9 @@ def signed_in(platform: str, data: bytes, *, now: float | None = None) -> bool |
         # Visitors also get _pinterest_sess; _auth is 1 only when signed in.
         return ('_pinterest_sess' in names(domains)
                 and _flag_values(data, domains, {'_auth'}).get('_auth') == '1')
+    if platform in _SESSION_COOKIES:
+        domains, session = _SESSION_COOKIES[platform]
+        return bool(names(domains) & session)
     return None
 
 
@@ -286,7 +299,7 @@ def materialize_source_cookies(directory: Path = Path('/tmp')) -> dict[str, Path
         paths[name] = path
     for name in PLATFORMS:
         state = cookie_state(name)
-        label = name.capitalize().replace('Youtube', 'YouTube')
+        label = {'YOUTUBE': 'YouTube', 'TIKTOK': 'TikTok', 'TWITTER': 'X', 'VK': 'VK'}.get(name, name.capitalize())
         if state == 'signed-in':
             log.info('%s cookies: signed-in session found', label)
         elif state == 'signed-out':
