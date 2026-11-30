@@ -1,6 +1,6 @@
 # Veltrix Downloader
 
-A Telegram bot that downloads public media from **YouTube, Instagram, TikTok, X, Facebook, Snapchat, Pinterest** and more: Bluesky, VK, OK, Rutube, Twitch, Kick, Vimeo, Dailymotion, Streamable and SoundCloud. Photos arrive as photos and videos as playable videos with their sound, in the best quality the source exposes. Carousels keep their order, videos up to three hours are supported and every delivery has an **MP3** button.
+A Telegram bot that downloads public media from **YouTube, Instagram, Snapchat and Pinterest**. Photos arrive as photos and videos as playable videos with their sound, in the best quality the source exposes. Carousels keep their order, videos up to three hours are supported and every delivery has an **MP3** button.
 
 [Open the Telegram bot](https://t.me/VeltrixDownloaderBot) · [Explore the project map](docs/PROJECT_MAP.md) · [Read the Claude continuation notes](CLAUDE.md)
 
@@ -22,10 +22,6 @@ A Telegram bot that downloads public media from **YouTube, Instagram, TikTok, X,
 | Instagram | Public Reels, posts, share links and mixed photo/video carousels |
 | Snapchat | Public Spotlight, Story and Highlight media |
 | Pinterest | Images, GIFs, videos and mixed Pin collections |
-| TikTok | Videos, short links and photo slideshows with their music |
-| X | Every photo and video of a tweet |
-| Facebook | Public videos, Reels and `fb.watch` links |
-| Others | Bluesky posts, VK/OK/Rutube videos, Twitch and Kick clips and VODs, Vimeo, Dailymotion and Streamable videos, SoundCloud tracks |
 
 ## Long videos
 

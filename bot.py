@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Veltrix Downloader backend.
 
-Public-media downloader for YouTube, Instagram, TikTok, X, Facebook, Snapchat,
-Pinterest, VK, Twitch, Vimeo, SoundCloud and other sites served by yt-dlp.
+Public-media downloader for YouTube, Instagram, Snapchat and Pinterest.
 Preserves source quality with bounded platform workers and Telegram delivery.
 """
 from __future__ import annotations
@@ -51,7 +50,7 @@ from transfer import TransferLimit
 from vidfetch_provider import VidFetchQuotaExceeded
 
 load_dotenv()
-VERSION = "10.5.0"
+VERSION = "10.4.0"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 TELEGRAM_RELAY_BASE = os.getenv('TELEGRAM_RELAY_BASE', '').strip().rstrip('/')
 if TELEGRAM_RELAY_BASE == '0':
@@ -144,44 +143,13 @@ PLATFORMS = {
     "youtube": {"label": "YouTube", "hosts": ("youtube.com", "youtu.be", "youtube-nocookie.com", "music.youtube.com")},
     "instagram": {"label": "Instagram", "hosts": ("instagram.com", "instagr.am")},
     "snapchat": {"label": "Snapchat", "hosts": ("snapchat.com", "snap.com")},
-    "pinterest": {"label": "Pinterest", "hosts": ("pinterest.com", "pinterest.co", "pinterest.co.uk", "pinterest.de", "pinterest.fr", "pinterest.ca", "pinterest.jp", "pinterest.com.au", "pin.it")},
-    # Sites served by yt-dlp's own extractors for the site. "extractors" lists
-    # the single-post extractors yt-dlp may use: a link card that points to
-    # another site, or a profile/channel link, is not this post's media.
-    # "gallery" sites also post photos, which gallery-dl reads; "photo_paths"
-    # mark links that are photo posts, so gallery-dl goes first for them.
-    "tiktok": {"label": "TikTok", "hosts": ("tiktok.com",), "gallery": True, "photo_paths": (r"/photo/",),
-               "extractors": ("tiktok", r"vm\.tiktok")},
-    # gallery-dl reads every photo and video of a tweet in order; yt-dlp only its videos.
-    "twitter": {"label": "X", "hosts": ("x.com", "twitter.com"), "gallery": True, "gallery_first": True,
-                "playlists": True,
-                "extractors": ("twitter", "twitter:amplify", "twitter:shortener")},
-    "facebook": {"label": "Facebook", "hosts": ("facebook.com", "fb.watch", "fb.com"),
-                 "extractors": ("facebook", "facebook:reel", "facebookpluginsvideo", "facebookredirecturl")},
-    "bluesky": {"label": "Bluesky", "hosts": ("bsky.app",), "gallery": True, "extractors": ("bluesky",)},
-    "vk": {"label": "VK", "hosts": ("vk.com", "vk.ru", "vkvideo.ru"), "extractors": ("vk", "vk:wallpost")},
-    "twitch": {"label": "Twitch", "hosts": ("twitch.tv",),
-               "extractors": ("twitch:clips", "twitch:vod", "twitch:stream")},
-    "vimeo": {"label": "Vimeo", "hosts": ("vimeo.com",), "extractors": ("vimeo", "vimeo:pro")},
-    "soundcloud": {"label": "SoundCloud", "hosts": ("soundcloud.com",),
-                   "extractors": ("soundcloud", "soundcloudembed")},
-    "dailymotion": {"label": "Dailymotion", "hosts": ("dailymotion.com", "dai.ly"), "extractors": ("dailymotion",)},
-    "okru": {"label": "OK", "hosts": ("ok.ru",), "extractors": ("odnoklassniki",)},
-    "rutube": {"label": "Rutube", "hosts": ("rutube.ru",), "extractors": ("rutube", "rutube:embed")},
-    "kick": {"label": "Kick", "hosts": ("kick.com",), "extractors": ("kick:clip", "kick:vod", "kick:live")},
-    "streamable": {"label": "Streamable", "hosts": ("streamable.com",), "extractors": ("streamable",)},
+    # Every Pinterest country site (the list yt-dlp's Pinterest extractor accepts) and pin.it.
+    "pinterest": {"label": "Pinterest", "hosts": ("pin.it", *(f"pinterest.{tld}" for tld in (
+        "com", "fr", "de", "ch", "jp", "cl", "ca", "it", "co.uk", "nz", "ru", "com.au", "at", "pt", "co.kr",
+        "es", "com.mx", "dk", "ph", "th", "com.uy", "co", "nl", "info", "kr", "ie", "vn", "com.vn", "ec", "mx",
+        "in", "pe", "co.at", "hu", "co.in", "co.nz", "id", "com.ec", "com.py", "tw", "be", "uk", "com.bo",
+        "com.pe", "se", "pl", "com.br")))},
 }
-# The four original platforms have dedicated source parsers; the others use
-# the site extractors of yt-dlp and gallery-dl.
-DEDICATED_PLATFORMS = ("youtube", "instagram", "snapchat", "pinterest")
-EXTRA_PLATFORMS = tuple(key for key in PLATFORMS if key not in DEDICATED_PLATFORMS)
-
-
-def platform_names(limit: int = 6) -> str:
-    """'YouTube, Instagram, TikTok, … and more' for help and error texts."""
-    order = ("youtube", "instagram", "tiktok", "twitter", "facebook", "snapchat", "pinterest")
-    labels = [PLATFORMS[key]["label"] for key in order if key in PLATFORMS][:limit]
-    return ", ".join(labels) + " and more"
 VIDEO_PRESETS = {
     "best": {"label": "Best", "height": 4320},
     "2160": {"label": "4K", "height": 2160},
@@ -217,28 +185,12 @@ def clean_title(value: Any) -> str:
     """A short human title: first caption line without hashtags or mentions."""
     text = str(value or '').strip().split('\n', 1)[0]
     text = re.sub(r'(?:^|\s)[#@][\w.]+', ' ', text)
-    # X and Bluesky captions end with shortened links (https://t.co/…).
+    # Captions can end with links (https://…).
     text = re.sub(r'https?://\S+', ' ', text)
     text = re.sub(r'\s+', ' ', text).strip(' -–—|·:,.')
     if text.lower() in GENERIC_TITLES or text.startswith('Media by '):
         return ''
     return text[:120]
-
-
-def gallery_post_meta(meta: dict[str, Any]) -> dict[str, Any]:
-    """Title and creator of a gallery-dl post (X, TikTok, Bluesky)."""
-    title = next((meta[key] for key in ('title', 'content', 'desc', 'description', 'text')
-                  if isinstance(meta.get(key), str) and meta[key].strip()), None)
-    uploader = None
-    for key in ('author', 'user', 'uploader'):
-        value = meta.get(key)
-        if isinstance(value, dict):
-            value = (value.get('nickname') or value.get('nick') or value.get('display_name')
-                     or value.get('name') or value.get('handle'))
-        if isinstance(value, str) and value.strip():
-            uploader = value
-            break
-    return {'title': title, 'uploader': uploader}
 
 
 def remember_meta(**fields: Any) -> None:
@@ -771,30 +723,7 @@ def is_video_post_url(url: str) -> bool:
     return (
         (platform == "instagram" and re.search(r"/(?:reels?|tv)/", path) is not None)
         or (platform == "snapchat" and "/spotlight/" in path)
-        or (platform == "tiktok" and "/video/" in path)
     )
-
-
-def photo_post_url(url: str) -> bool:
-    """A link that the platform uses only for photo posts (e.g. TikTok /photo/)."""
-    meta = PLATFORMS.get(platform_of(url) or "", {})
-    path = urlparse(url).path.lower()
-    return any(re.search(pattern, path) for pattern in meta.get("photo_paths", ()))
-
-
-def extra_platform_engines(url: str, platform: str) -> list:
-    """Site extractors for platforms without a dedicated parser.
-
-    yt-dlp serves videos and audio. On sites that also have photo posts,
-    gallery-dl runs first for a photo link and otherwise after yt-dlp, which
-    reports "no video" for a photo post.
-    """
-    ytdlp = lambda folder, extract_mode: download_ytdlp(url, extract_mode, folder)
-    if not PLATFORMS[platform].get("gallery"):
-        return [ytdlp]
-    gallery = lambda folder, _: download_gallery(url, folder)
-    first = photo_post_url(url) or PLATFORMS[platform].get("gallery_first")
-    return [gallery, ytdlp] if first else [ytdlp, gallery]
 
 
 def request_headers(url: str | None = None) -> dict[str, str]:
@@ -1508,16 +1437,9 @@ def _download_ytdlp(url: str, mode: str, tmpdir: str, *, manifest: dict | None,
     base = base_ydl_opts(tmpdir)
     if logger is not None:
         base['logger'] = logger
+    base['noplaylist'] = not youtube_playlist_url(url)
     platform = platform_of(url)
-    # A tweet can hold several videos; on the other sites a
-    # playlist link would turn one message into a whole channel.
-    base['noplaylist'] = not (youtube_playlist_url(url) or PLATFORMS.get(platform or '', {}).get('playlists'))
-    # Read the player once: reject live and overlong media and pick the tallest
-    # rendition that fits the delivery budget before anything is downloaded.
-    select_first = platform in ('youtube', *EXTRA_PLATFORMS) and base['noplaylist']
-    if platform in EXTRA_PLATFORMS:
-        base['allowed_extractors'] = list(PLATFORMS[platform]['extractors'])
-    if platform in ('youtube', *EXTRA_PLATFORMS) and mode not in AUDIO_PRESETS:
+    if platform == 'youtube' and mode not in AUDIO_PRESETS:
         base.update(format_sort=youtube_format_sort(mode), format_sort_force=True)
         if mode != ORIGINAL_MODE:
             # H.264 and AAC merge straight into a playable MP4.
@@ -1560,7 +1482,7 @@ def _download_ytdlp(url: str, mode: str, tmpdir: str, *, manifest: dict | None,
                 opts["outtmpl"] = str(attempt_dir / "%(playlist_index)05d_%(extractor)s_%(id)s_%(title).80B.%(ext)s")
                 opts.update(extra)
                 with YoutubeDL(opts) as ydl:
-                    if manifest is None and select_first:
+                    if manifest is None and platform == 'youtube' and base['noplaylist']:
                         # Read the player once, check duration and sizes, then
                         # download the rendition that Telegram can deliver.
                         raw = ydl.extract_info(candidate, download=False, process=False)
@@ -1617,8 +1539,7 @@ def _download_ytdlp(url: str, mode: str, tmpdir: str, *, manifest: dict | None,
 def prepare_youtube_selection(ydl, raw: dict, mode: str, tmpdir: str) -> None:
     """Reject live/overlong media and cap the rendition to the delivery budget."""
     if raw.get('is_live') or raw.get('live_status') in {'is_live', 'is_upcoming', 'post_live'}:
-        label = PLATFORMS.get(platform_of(str(raw.get('webpage_url') or '')) or 'youtube', {}).get('label', 'YouTube')
-        raise RuntimeError(f'{label} live stream has not ended')
+        raise RuntimeError('YouTube live stream has not ended')
     check_duration(raw.get('duration'))
     remember_meta(title=raw.get('title'), uploader=raw.get('uploader') or raw.get('channel'),
                   duration=raw.get('duration'))
@@ -1627,8 +1548,7 @@ def prepare_youtube_selection(ydl, raw: dict, mode: str, tmpdir: str) -> None:
     cap = youtube_height_cap(raw, mode, delivery_budget(mode, tmpdir))
     ydl.params['format_sort'] = youtube_format_sort(mode, cap)
     ydl.params['format_sort_force'] = True
-    log.info('%s rendition cap: %sp for %s mode', raw.get('extractor_key') or 'YouTube', cap,
-             'original' if mode == ORIGINAL_MODE else 'playable')
+    log.info('YouTube rendition cap: %sp for %s mode', cap, 'original' if mode == ORIGINAL_MODE else 'playable')
 
 
 def download_youtube_public(url: str, mode: str, tmpdir: str) -> list[Path]:
@@ -1721,7 +1641,7 @@ def _download_direct_file(media_url: str, out: Path, *, referer: str, timeout: i
 
 def download_gallery(url: str, tmpdir: str) -> list[Path]:
     platform = platform_of(url)
-    if platform not in {"instagram", "pinterest"} and not PLATFORMS.get(platform or "", {}).get("gallery"):
+    if platform not in {"instagram", "pinterest"}:
         return []
     dest = Path(tmpdir) / "gallery"
     dest.mkdir(parents=True, exist_ok=True)
@@ -1792,29 +1712,14 @@ def download_gallery(url: str, tmpdir: str) -> list[Path]:
         return []
     if len(entries) > MAX_GALLERY_ITEMS:
         raise RuntimeError("Post exceeds the configured item limit; nothing was truncated")
-    visual = [row for row in entries if row[2].get("type") != "audio"]
-    if platform in EXTRA_PLATFORMS and not visual:
-        # A music-only result is not this post's media; yt-dlp reads it.
-        return []
-    if platform in EXTRA_PLATFORMS:
-        remember_meta(**gallery_post_meta(entries[0][2]))
     outputs = []
-    tracks = []
     for index, (_, media_url, meta) in enumerate(entries, 1):
-        through_ytdl = str(media_url).startswith("ytdl:")
         media_url = str(media_url).removeprefix("ytdl:")
         if not safe_remote_url(media_url):
             raise RuntimeError("Unsafe media destination")
         folder = dest / f"{index:05d}"
         folder.mkdir(exist_ok=True)
-        if platform in EXTRA_PLATFORMS and meta.get("type") == "audio" and visual:
-            # The music of a photo post (TikTok) stays with the post for MP3.
-            ext = str(meta.get("extension") or "mp3")
-            out = folder / f"track.{ext if re.fullmatch(r'[a-zA-Z0-9]{1,8}', ext) else 'mp3'}"
-            if not through_ytdl and _download_direct_file(media_url, out, referer=url):
-                tracks.append(out)
-            continue
-        if ".m3u8" in media_url or meta.get("_ytdl_manifest") or (through_ytdl and platform in EXTRA_PLATFORMS):
+        if ".m3u8" in media_url or meta.get("_ytdl_manifest"):
             opts = base_ydl_opts(str(folder))
             opts.update(format="bv*+ba/b", outtmpl=str(folder / "media.%(ext)s"))
             with YoutubeDL(opts) as ydl:
@@ -1831,12 +1736,6 @@ def download_gallery(url: str, tmpdir: str) -> list[Path]:
             if not any(_download_direct_file(candidate, out, referer=url) for candidate in candidates):
                 raise RuntimeError(f"Incomplete carousel: downloaded {len(outputs)}/{len(entries)} items")
             outputs.append(out)
-    if tracks:
-        soundtrack = Path(tmpdir) / 'soundtrack'
-        soundtrack.mkdir(exist_ok=True)
-        for index, path in enumerate(tracks):
-            with suppress(OSError):
-                path.rename(soundtrack / f'{index:05d}{path.suffix}')
     return [canonical_media_name(path) for path in validate_media_files(outputs)]
 
 
@@ -2136,7 +2035,7 @@ def youtube_bot_check_message() -> str:
         return ('YouTube: this server was stopped by YouTube’s automated-traffic check because the bot’s YouTube '
                 'sign-in is incomplete. The bot owner needs to set it up again; other platforms still work.')
     return ('YouTube: this server was stopped by YouTube’s automated-traffic check, so the video was not '
-            'downloaded. Links from other platforms still work.')
+            'downloaded. Instagram, Snapchat and Pinterest links still work.')
 
 
 def access_required_message(platform: str, label: str) -> str:
@@ -2146,8 +2045,7 @@ def access_required_message(platform: str, label: str) -> str:
     """
     from source_auth import cookie_state
 
-    from source_auth import PLATFORMS as SIGN_IN_PLATFORMS
-    state = cookie_state(platform) if platform.upper() in SIGN_IN_PLATFORMS and platform != 'snapchat' else 'missing'
+    state = cookie_state(platform) if platform in {'youtube', 'instagram', 'pinterest'} else 'missing'
     if state == 'signed-in':
         return (f"{label}: the bot's {label} account cannot see this post (it may be private and not shared "
                 "with that account, or its sign-in expired).")
@@ -2168,8 +2066,8 @@ def friendly_error(platform: str, exc: Exception) -> str:
     if isinstance(exc, WorkerFailure):
         return str(exc)
     if isinstance(exc, VidFetchQuotaExceeded):
-        return ('YouTube: the bot’s YouTube download allowance is used up for now. Links from other platforms '
-                'still work; YouTube will work again once the allowance is renewed.')
+        return ('YouTube: the bot’s YouTube download allowance is used up for now. Instagram, Snapchat and '
+                'Pinterest links still work; YouTube will work again once the allowance is renewed.')
     if isinstance(exc, PublicMediaUnavailable):
         if platform == 'snapchat':
             return ('Snapchat: Snapchat shows this Snap only in the app, not on the web (or it was restricted '
@@ -2229,10 +2127,6 @@ def friendly_error(platform: str, exc: Exception) -> str:
         return "This post has no accessible audio track. A photo alone does not contain its background music."
     if "unsupported url" in low:
         return f"{label}: this link type is not supported yet."
-    if platform in EXTRA_PLATFORMS and ("no suitable extractor" in low or "no video could be found" in low
-                                        or "no public downloadable media" in low):
-        return (f"{label}: this post has no video or photo of its own (it may only link to another page). "
-                "Send the link of the page that holds the media.")
     if "telegram" in low and ("limit" in low or "fit" in low or "over" in low):
         return "Telegram upload limit prevented this file from being sent."
     return f"{label}: couldn't download this media right now."
@@ -2415,11 +2309,9 @@ def grab(url: str, mode: str, tmpdir: str, prefetched: dict[str, Any] | None = N
         engines = [lambda folder, _: download_pinterest_resource(url, folder),
                    lambda folder, _: download_gallery(url, folder),
                    lambda folder, _: download_pinterest_page(url, folder)]
-    elif platform == "snapchat":
+    else:
         engines = [lambda folder, _: download_snapchat_dedicated(url, folder, (prefetched or {}).get("_snap_info")),
                    lambda folder, extract_mode: download_ytdlp(url, extract_mode, folder)]
-    else:
-        engines = extra_platform_engines(url, platform)
     # The owner supplies an authorized endpoint. No random public instance,
     # account cookie forwarding, or one-video substitute for a playlist.
     if os.getenv('COBALT_API_URL', '').strip() and not youtube_playlist_url(url):
@@ -2656,7 +2548,7 @@ def large_delivery_note() -> str:
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_message.reply_text(
         "⚡ Veltrix Downloader\n\n"
-        "YouTube • Instagram • TikTok • X • Facebook • Snapchat • Pinterest • VK • Twitch and more\n"
+        "YouTube • Instagram • Snapchat • Pinterest\n"
         "Send a link — photos arrive as photos and videos as playable videos with sound, "
         f"in the best quality available. Videos up to {MAX_MEDIA_SECONDS // 3600} hours are supported.\n\n"
         "🎵 Tap MP3 under any delivery, or send /mp3 with a link.\n"
@@ -2667,8 +2559,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_message.reply_text(
-        f"📥 Send a public link from {platform_names()}. Carousels keep their order.\n"
-        f"🌐 Supported: {', '.join(PLATFORMS[key]['label'] for key in PLATFORMS)}.\n"
+        "📥 Send a public YouTube, Instagram, Snapchat or Pinterest link. Carousels keep their order.\n"
         "🎬 Videos play directly in Telegram with their audio; photos arrive as photos.\n"
         f"⏱ Videos up to {MAX_MEDIA_SECONDS // 3600} hours. {large_delivery_note()}\n"
         "🎵 MP3: tap the MP3 button after a delivery, or send /mp3 <link>.\n"
@@ -2704,7 +2595,7 @@ async def media_command(update: Update, context: ContextTypes.DEFAULT_TYPE, mode
     url = extract_url(' '.join(context.args or []))
     if not url or not platform_of(url):
         command = {'mp3_320': 'mp3', AUTO_MODE: 'playable'}.get(mode, mode)
-        await msg.reply_text(f'Use /{command} followed by a link from {platform_names()}.')
+        await msg.reply_text(f'Use /{command} followed by a YouTube, Instagram, Snapchat or Pinterest link.')
         return
     await dispatch_job(msg, context, update.effective_user.id, url, mode)
 
@@ -2720,12 +2611,11 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     urls = list(filter(None, map(extract_url, links)))
     url = next((value for value in urls if platform_of(value)), urls[0] if urls else None)
     if not url:
-        await msg.reply_text(f"Send a link from {platform_names()} to download its media.")
+        await msg.reply_text("Send a YouTube, Instagram, Snapchat or Pinterest link to download its media.")
         return
     platform = platform_of(url)
     if not platform:
-        await msg.reply_text(f"This site is not supported yet. Send a link from {platform_names()}; "
-                             "/help lists every supported site.")
+        await msg.reply_text("This site is not supported. Send a YouTube, Instagram, Snapchat or Pinterest link.")
         return
     patch_user(uid, last_url=url)
 

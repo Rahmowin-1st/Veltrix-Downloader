@@ -57,16 +57,6 @@ Explicit YouTube playlists stay on the collection-capable built-in route.
 | Instagram | parth-dl, gallery-dl and yt-dlp | Public Reels, posts, shared links, and ordered mixed image/video carousels |
 | Snapchat | Exact Spotlight, Story and Highlight metadata, with CDN and HLS download | Spotlight videos and public story or highlight photos/videos, including a specific snap selected by the link |
 | Pinterest | Exact Pin Resource, gallery-dl or embedded page JSON + direct media/HLS | Images, GIFs, video, mixed carousels/Idea Pin pages and exposed audio blocks; no poster substitution |
-| TikTok | yt-dlp, gallery-dl for `/photo/` links and as fallback | Videos and short links (`vm.`/`vt.tiktok.com`); photo slideshows in order with their music kept for MP3 |
-| X | gallery-dl first, then yt-dlp | Every photo and video of a tweet in order, including tweets with several videos |
-| Facebook | yt-dlp | Public videos, Reels and `fb.watch` links |
-| Bluesky | yt-dlp, then gallery-dl | Post videos and images |
-| VK, OK, Rutube | yt-dlp | Public videos |
-| Twitch, Kick | yt-dlp | Clips and past broadcasts (VODs); a stream that is still live is refused |
-| Vimeo, Dailymotion, Streamable | yt-dlp | Public videos |
-| SoundCloud | yt-dlp | Single tracks as audio and MP3 |
-
-The sites below Pinterest use yt-dlp's own extractors for that site and nothing else (`extractors` in `bot.PLATFORMS`). A post whose card links to another site, or a profile, channel or album link, is answered with an explanation instead of downloading something else. Their videos get the same playable selection as YouTube (H.264/AAC first, live and overlong media refused, rendition capped to the delivery budget). Reddit is not offered: it refuses datacenter addresses such as Render's. Likee is not offered while its yt-dlp extractor is broken.
 
 This is an implementation support matrix, **not a claim that every current URL was tested live**.
 Expired/deleted/private posts, unavailable music, DRM, unsupported page schemas and platform blocks can fail.
@@ -206,17 +196,12 @@ The same sign-in route works for Instagram and Pinterest. Each platform takes th
 | `youtube_cookies.txt` | Passes YouTube's server check. Unlisted videos, and private videos shared with that account | yt-dlp |
 | `instagram_cookies.txt` | Posts, Reels, carousels, Stories and Highlights of private accounts that this account follows | gallery-dl first, then yt-dlp |
 | `pinterest_cookies.txt` | Pins and secret boards that this account owns or collaborates on | gallery-dl and yt-dlp after the public Pin route |
-| `tiktok_cookies.txt`, `twitter_cookies.txt`, `facebook_cookies.txt`, `vk_cookies.txt`, `vimeo_cookies.txt` | Posts that site shows only to signed-in accounts, such as Facebook videos for registered users | yt-dlp, and gallery-dl for TikTok and X |
 
 A Snapchat account adds nothing on a server. Snapchat plays private and friends-only Snaps, and Spotlights it keeps off the web, only in its app.
 
 Export each file as for YouTube: private window, sign in, export the site's cookies in Netscape format, then close the window without logging out (logging out ends the session). Instagram may ask to confirm a sign-in used from another country, because Render runs in Frankfurt. If possible, sign in and export through a connection located in Germany, then approve "This was me" in the Instagram app if asked.
 
 The startup log reports each file as `missing`, `signed-out`, `signed-in` or `present` (Snapchat, state unknown). The check looks only at cookie names and Pinterest's non-secret `_auth` flag. Signed-in jobs on one platform start at least `ACCOUNT_SPACING_SECONDS` apart (default 5, at most 60), across worker processes, like a person opening links in turn; fallback routes of the same job do not wait again. When a post needs an account, the reply says whether the bot has a sign-in for that platform. It never asks users for cookies.
-
-### Checking sources without Telegram
-
-`python source_check.py <link> …` runs links through the real download path and prints the platform, items, resolution, audio and duration; `python source_check.py --samples` checks every yt-dlp site with sample links from yt-dlp's own tests. In GitHub, **Actions → Source check → Run workflow** does the same from a datacenter address like Render's (leave the links empty for every site). Pushing to a `source-check/…` branch also runs it. A datacenter check is close to Render, but YouTube there still needs the owner's sign-in.
 
 ### Extractor updates
 

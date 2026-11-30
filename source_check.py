@@ -2,14 +2,14 @@
 """Check public links through the bot's real download path, without Telegram.
 
     python source_check.py <link> [<link> ...]   check these links
-    python source_check.py --samples [platform]  check every platform with
-                                                 sample links from yt-dlp's tests
+    python source_check.py --samples [platform]  check the sample links below
+    python source_check.py --mode mp3_320 <link> check the MP3 route
 
 Each link runs ``bot.grab()`` in a temporary folder and prints one JSON line:
 platform, item kinds, resolution, audio codec and duration. Media is deleted
-afterwards. ``--samples`` tries up to three sample links per platform and
-passes a platform when one of them downloads. GitHub Actions runs this from a
-datacenter address like Render's (see .github/workflows/source-check.yml).
+afterwards. GitHub Actions runs this from a datacenter address like Render's
+(see .github/workflows/source-check.yml). There, YouTube needs the owner's
+sign-in or a provider key, as on Render.
 """
 from __future__ import annotations
 
@@ -28,13 +28,38 @@ os.environ.setdefault('DATA_DIR', str(Path(tempfile.gettempdir()) / 'veltrix-sou
 
 import bot  # noqa: E402
 
-# Photo posts and sites whose yt-dlp tests do not cover the case.
-EXTRA_SAMPLES = {
-    'twitter': ['https://x.com/NASA/status/2125641758432284978'],
-    'bluesky': ['https://bsky.app/profile/bsky.app/post/3n2opitysuc2j',
-                'https://bsky.app/profile/bsky.app/post/3n2m24be4e223'],
+# One public sample per media type. Replace a sample when its post is removed.
+SAMPLES = {
+    'youtube': {
+        'video': 'https://www.youtube.com/watch?v=jNQXAC9IVRw',
+        'short link': 'https://youtu.be/jNQXAC9IVRw',
+        'Shorts': 'https://www.youtube.com/shorts/k5Z7sFwFF7Q',
+        'Music': 'https://music.youtube.com/watch?v=jNQXAC9IVRw',
+        'community photos': 'https://www.youtube.com/post/Ugkxvw3nKUJFYnzgAx5YBGKZ5wuaHdkelGlO',
+    },
+    'instagram': {
+        'reel': 'https://www.instagram.com/natgeo/reel/DfAWxdIFmVB/',
+        'reel 2': 'https://www.instagram.com/instagram/reel/DgLBIFYxY4O/',
+        'photo post': 'https://www.instagram.com/natgeo/p/DeuOR-CjKE9/',
+        'carousel': 'https://www.instagram.com/natgeo/p/Df147tCiAyB/',
+        'carousel 2': 'https://www.instagram.com/natgeo/p/DgUglK5jGli/',
+    },
+    'snapchat': {
+        'Spotlight': 'https://www.snapchat.com/@nasa/spotlight/W7_EDlXWTBiXAEEniNoMPwAAYeG9xcGd0ZWd3AZ14BVv0AZ14BQkrAAAAAQ',
+        'Spotlight 2': 'https://www.snapchat.com/@tu_181/spotlight/W7_EDlXWTBiXAEEniNoMPwAAYZXlxbm9ldnBpAaEMwkblAaEMwj27AAAAAw',
+        'profile story or highlight': 'https://www.snapchat.com/@nasa',
+        'highlight': 'https://www.snapchat.com/@nasa/highlight/ddf02468-ae16-4fc6-b1bc-bde7e1e22218',
+    },
+    'pinterest': {
+        'video Pin': 'https://www.pinterest.com/pin/664281013778109217/',
+        'video Pin 2': 'https://www.pinterest.com/pin/1084663891475263837/',
+        'image Pin with title': 'https://www.pinterest.com/pin/recipe-ideas--5911043260453436/',
+        'country site': 'https://pt.pinterest.com/pin/352688214591805615/',
+        'carousel guide': 'https://www.pinterest.com/pin/pinterest-carousel-pins-what-they-are-how-to-create-them--58969076359537575/',
+        'Idea Pin': 'https://www.pinterest.com/pin/how-to-create-pinterest-idea-pins-for-beginners--88594317660688618/',
+    },
 }
-PER_LINK_SECONDS = int(os.getenv('SOURCE_CHECK_SECONDS', '240'))
+PER_LINK_SECONDS = int(os.getenv('SOURCE_CHECK_SECONDS', '300'))
 
 
 def describe(path: Path) -> dict:
@@ -78,6 +103,9 @@ def check(url: str, mode: str = bot.AUTO_MODE) -> dict:
         files = bot.grab(url, mode, folder)
         row['ok'] = bool(files)
         row['items'] = [describe(path) for path in files]
+        tracks = sorted((Path(folder) / 'soundtrack').glob('*')) if (Path(folder) / 'soundtrack').is_dir() else []
+        if tracks:
+            row['soundtrack'] = len(tracks)
         row['title'] = (bot.JOB_META.get('title') or '')[:80]
     except Exception as exc:  # noqa: BLE001 - every failure is a result here
         row['ok'] = False
@@ -91,67 +119,41 @@ def check(url: str, mode: str = bot.AUTO_MODE) -> dict:
     return row
 
 
-def sample_links(platform: str, limit: int = 3) -> list[str]:
-    """Links from the yt-dlp tests of the platform's allowed extractors."""
-    import re
-    from yt_dlp.extractor import gen_extractor_classes
-
-    patterns = [re.compile(name, re.I) for name in bot.PLATFORMS[platform].get('extractors', ())]
-    links = list(EXTRA_SAMPLES.get(platform, ()))
-    for ie in gen_extractor_classes():
-        if not any(pattern.fullmatch(ie.IE_NAME.lower()) for pattern in patterns):
-            continue
-        for test in getattr(ie, '_TESTS', None) or []:
-            url = test.get('url')
-            if (url and not test.get('only_matching') and not test.get('skip')
-                    and bot.platform_of(url) == platform and url not in links):
-                links.append(url)
-    return links[:limit + len(EXTRA_SAMPLES.get(platform, ()))]
-
-
-def summary_line(platform: str, rows: list[dict]) -> str:
-    good = next((row for row in rows if row.get('ok')), None)
-    if good:
-        item = good['items'][0]
-        detail = ', '.join(filter(None, [item.get('kind'), item.get('video'), item.get('audio') and f"audio {item['audio']}"]))
-        return f"| {bot.PLATFORMS[platform]['label']} | ✅ | {len(good['items'])} item(s): {detail} |"
-    reason = rows[-1].get('error', 'no sample links') if rows else 'no sample links'
-    return f"| {bot.PLATFORMS[platform]['label']} | ❌ | {reason[:120]} |"
+def table_line(label: str, row: dict) -> str:
+    platform = bot.PLATFORMS.get(row.get('platform') or '', {}).get('label', '?')
+    if row.get('ok'):
+        items = row['items']
+        kinds = ', '.join(f"{item.get('kind')} {item.get('video') or ''}".strip() for item in items[:4])
+        sound = sum(1 for item in items if item.get('audio'))
+        detail = f"{len(items)} item(s): {kinds}{' …' if len(items) > 4 else ''}; audio in {sound}"
+        return f'| {platform} | {label} | ✅ | {detail} |'
+    return f"| {platform} | {label} | ❌ | {row.get('reply', '')} ({row.get('error', '')[:90]}) |"
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('links', nargs='*')
-    parser.add_argument('--samples', nargs='?', const='all', help='check sample links of one or every platform')
+    parser.add_argument('--samples', nargs='?', const='all', help='check the sample links of one or every platform')
     parser.add_argument('--mode', default=bot.AUTO_MODE, help='auto, original or mp3_320')
     args = parser.parse_args()
-    lines = []
-    failed = 0
+    checks = []
     if args.samples:
-        platforms = list(bot.EXTRA_PLATFORMS) if args.samples == 'all' else [args.samples]
-        lines += ['| Platform | Result | Detail |', '| --- | --- | --- |']
-        for platform in platforms:
-            rows = []
-            for url in sample_links(platform):
-                row = check(url, args.mode)
-                print(json.dumps(row, ensure_ascii=False), flush=True)
-                rows.append(row)
-                if row['ok']:
-                    break
-            failed += not any(row.get('ok') for row in rows)
-            lines.append(summary_line(platform, rows))
-    for url in args.links:
-        row = check(bot.extract_url(url) or url, args.mode)
+        for platform, samples in SAMPLES.items():
+            if args.samples in {'all', platform}:
+                checks += list(samples.items())
+    checks += [(link, bot.extract_url(link) or link) for link in args.links]
+    lines = ['| Platform | Media | Result | Detail |', '| --- | --- | --- | --- |']
+    failed = 0
+    for label, url in checks:
+        row = check(url, args.mode)
         print(json.dumps(row, ensure_ascii=False), flush=True)
         failed += not row['ok']
-        lines.append(f"- {'✅' if row['ok'] else '❌'} {row['platform']}: "
-                     + (', '.join(item.get('video') or item['kind'] for item in row.get('items', []))
-                        or row.get('reply', '')))
+        lines.append(table_line(label, row))
     report = '\n'.join(lines)
     print(report)
     if os.getenv('GITHUB_STEP_SUMMARY'):
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as handle:
-            handle.write('## Source check\n\n' + report + '\n')
+            handle.write(f'## Source check ({args.mode})\n\n' + report + '\n')
     return 1 if failed else 0
 
 

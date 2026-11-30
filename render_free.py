@@ -59,9 +59,6 @@ log.info('Veltrix %s source access: youtube=%s instagram=%s pinterest=%s snapcha
          # missing | signed-out | signed-in | present (cookie names only, never secret values)
          bot.VERSION, *(cookie_state(name) for name in ('YOUTUBE', 'INSTAGRAM', 'PINTEREST', 'SNAPCHAT')),
          bool(bot.PROXY), bool(os.getenv('COBALT_API_URL', '').strip()), bot.newisty_enabled(), bot.vidfetch_enabled())
-log.info('Platforms: %s; extra sign-ins: %s', ' '.join(bot.PLATFORMS),
-         ' '.join(f'{name.lower()}={state}' for name in ('TIKTOK', 'TWITTER', 'FACEBOOK', 'VK', 'VIMEO')
-                  if (state := cookie_state(name)) != 'missing') or 'none')
 
 
 def log_resources() -> None:
