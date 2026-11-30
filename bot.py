@@ -2,7 +2,7 @@
 """Veltrix Downloader backend.
 
 Public-media downloader for YouTube, Instagram, TikTok, X, Facebook, Snapchat,
-Pinterest and other sites with a yt-dlp or gallery-dl extractor.
+Pinterest, VK, Twitch, Vimeo, SoundCloud and other sites served by yt-dlp.
 Preserves source quality with bounded platform workers and Telegram delivery.
 """
 from __future__ import annotations
@@ -51,7 +51,7 @@ from transfer import TransferLimit
 from vidfetch_provider import VidFetchQuotaExceeded
 
 load_dotenv()
-VERSION = "10.4.0"
+VERSION = "10.5.0"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 TELEGRAM_RELAY_BASE = os.getenv('TELEGRAM_RELAY_BASE', '').strip().rstrip('/')
 if TELEGRAM_RELAY_BASE == '0':
@@ -158,8 +158,6 @@ PLATFORMS = {
                 "extractors": ("twitter", "twitter:amplify", "twitter:shortener")},
     "facebook": {"label": "Facebook", "hosts": ("facebook.com", "fb.watch", "fb.com"),
                  "extractors": ("facebook", "facebook:reel", "facebookpluginsvideo", "facebookredirecturl")},
-    "reddit": {"label": "Reddit", "hosts": ("reddit.com", "redd.it"), "gallery": True, "playlists": True,
-               "photo_paths": (r"/gallery/",), "extractors": ("reddit",)},
     "bluesky": {"label": "Bluesky", "hosts": ("bsky.app",), "gallery": True, "extractors": ("bluesky",)},
     "vk": {"label": "VK", "hosts": ("vk.com", "vk.ru", "vkvideo.ru"), "extractors": ("vk", "vk:wallpost")},
     "twitch": {"label": "Twitch", "hosts": ("twitch.tv",),
@@ -170,7 +168,6 @@ PLATFORMS = {
     "dailymotion": {"label": "Dailymotion", "hosts": ("dailymotion.com", "dai.ly"), "extractors": ("dailymotion",)},
     "okru": {"label": "OK", "hosts": ("ok.ru",), "extractors": ("odnoklassniki",)},
     "rutube": {"label": "Rutube", "hosts": ("rutube.ru",), "extractors": ("rutube", "rutube:embed")},
-    "likee": {"label": "Likee", "hosts": ("likee.video",), "extractors": ("likee",)},
     "kick": {"label": "Kick", "hosts": ("kick.com",), "extractors": ("kick:clip", "kick:vod", "kick:live")},
     "streamable": {"label": "Streamable", "hosts": ("streamable.com",), "extractors": ("streamable",)},
 }
@@ -220,6 +217,8 @@ def clean_title(value: Any) -> str:
     """A short human title: first caption line without hashtags or mentions."""
     text = str(value or '').strip().split('\n', 1)[0]
     text = re.sub(r'(?:^|\s)[#@][\w.]+', ' ', text)
+    # X and Bluesky captions end with shortened links (https://t.co/…).
+    text = re.sub(r'https?://\S+', ' ', text)
     text = re.sub(r'\s+', ' ', text).strip(' -–—|·:,.')
     if text.lower() in GENERIC_TITLES or text.startswith('Media by '):
         return ''
@@ -227,14 +226,15 @@ def clean_title(value: Any) -> str:
 
 
 def gallery_post_meta(meta: dict[str, Any]) -> dict[str, Any]:
-    """Title and creator of a gallery-dl post (X, TikTok, Reddit, Bluesky)."""
+    """Title and creator of a gallery-dl post (X, TikTok, Bluesky)."""
     title = next((meta[key] for key in ('title', 'content', 'desc', 'description', 'text')
                   if isinstance(meta.get(key), str) and meta[key].strip()), None)
     uploader = None
     for key in ('author', 'user', 'uploader'):
         value = meta.get(key)
         if isinstance(value, dict):
-            value = value.get('nick') or value.get('display_name') or value.get('name') or value.get('handle')
+            value = (value.get('nickname') or value.get('nick') or value.get('display_name')
+                     or value.get('name') or value.get('handle'))
         if isinstance(value, str) and value.strip():
             uploader = value
             break
@@ -1509,7 +1509,7 @@ def _download_ytdlp(url: str, mode: str, tmpdir: str, *, manifest: dict | None,
     if logger is not None:
         base['logger'] = logger
     platform = platform_of(url)
-    # A tweet or Reddit post can hold several videos; on the other sites a
+    # A tweet can hold several videos; on the other sites a
     # playlist link would turn one message into a whole channel.
     base['noplaylist'] = not (youtube_playlist_url(url) or PLATFORMS.get(platform or '', {}).get('playlists'))
     # Read the player once: reject live and overlong media and pick the tallest
@@ -2157,6 +2157,12 @@ def access_required_message(platform: str, label: str) -> str:
     return f"{label}: this post currently requires access the bot does not have."
 
 
+def http_status(text: str, code: int) -> bool:
+    """An HTTP status in an error message, not the same digits inside a media ID or link."""
+    text = re.sub(r'https?://\S+', ' ', text)
+    return re.search(rf'(?<![\w.]){code}(?!\w|\.\d)', text) is not None
+
+
 def friendly_error(platform: str, exc: Exception) -> str:
     """User-safe errors only. Full extractor details stay in logs."""
     if isinstance(exc, WorkerFailure):
@@ -2195,7 +2201,7 @@ def friendly_error(platform: str, exc: Exception) -> str:
     if platform == 'youtube' and ('requested format is not available' in low or 'challenge solving failed' in low):
         return ('YouTube: the server could not unlock this video’s streams this time. '
                 'Please try again in a minute.')
-    if "429" in low or "too many requests" in low or "rate-limit" in low or "rate limit" in low:
+    if http_status(low, 429) or "too many requests" in low or "rate-limit" in low or "rate limit" in low:
         return f"{label}: temporarily rate-limited. Please wait before trying again."
     if "storage" in low or "no space left" in low:
         return "The download device is low on storage. Free some space and try again."
@@ -2213,11 +2219,11 @@ def friendly_error(platform: str, exc: Exception) -> str:
         return "This media exceeds the current file size or item limit."
     if any(x in low for x in ("login", "sign in", "cookies", "private", "empty media response")):
         return access_required_message(platform, label)
-    if "404" in low or "not found" in low:
+    if http_status(low, 404) or "not found" in low:
         if platform == "snapchat":
             return "Snapchat: this clip's public web page returned 404 to the bot. The link may still open inside the Snapchat app."
         return f"{label}: this link is unavailable, expired, or its public page changed."
-    if "403" in low or "forbidden" in low:
+    if http_status(low, 403) or "forbidden" in low:
         return f"{label}: the platform blocked this download request."
     if "no accessible audio" in low or "no audio/video" in low or "no audio track" in low:
         return "This post has no accessible audio track. A photo alone does not contain its background music."
@@ -2650,7 +2656,7 @@ def large_delivery_note() -> str:
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_message.reply_text(
         "⚡ Veltrix Downloader\n\n"
-        "YouTube • Instagram • TikTok • X • Facebook • Snapchat • Pinterest • Reddit and more\n"
+        "YouTube • Instagram • TikTok • X • Facebook • Snapchat • Pinterest • VK • Twitch and more\n"
         "Send a link — photos arrive as photos and videos as playable videos with sound, "
         f"in the best quality available. Videos up to {MAX_MEDIA_SECONDS // 3600} hours are supported.\n\n"
         "🎵 Tap MP3 under any delivery, or send /mp3 with a link.\n"

@@ -28,8 +28,8 @@ JOB_ID = re.compile(r'[a-f0-9]{12}\Z')
 ERROR_CLASS = re.compile(r'[A-Za-z][A-Za-z0-9_]{0,63}\Z')
 # Platform keys of bot.PLATFORMS (kept here so the relay does not import the bot).
 RELAY_PLATFORMS = frozenset({
-    'youtube', 'instagram', 'snapchat', 'pinterest', 'tiktok', 'twitter', 'facebook', 'reddit', 'bluesky',
-    'vk', 'twitch', 'vimeo', 'soundcloud', 'dailymotion', 'okru', 'rutube', 'likee', 'kick', 'streamable',
+    'youtube', 'instagram', 'snapchat', 'pinterest', 'tiktok', 'twitter', 'facebook', 'bluesky',
+    'vk', 'twitch', 'vimeo', 'soundcloud', 'dailymotion', 'okru', 'rutube', 'kick', 'streamable',
     'unknown',
 })
 MEDIA_METHODS = {'sendPhoto', 'sendVideo', 'sendMediaGroup', 'sendAudio',

@@ -10,13 +10,12 @@ from pathlib import Path
 
 
 PLATFORMS = ('YOUTUBE', 'INSTAGRAM', 'PINTEREST', 'SNAPCHAT',
-             'TIKTOK', 'TWITTER', 'FACEBOOK', 'REDDIT', 'VK', 'VIMEO')
+             'TIKTOK', 'TWITTER', 'FACEBOOK', 'VK', 'VIMEO')
 # Cookies that exist only for a signed-in session on the newer platforms.
 _SESSION_COOKIES = {
     'TIKTOK': ({'tiktok.com', 'www.tiktok.com'}, {'sessionid', 'sessionid_ss'}),
     'TWITTER': ({'x.com', 'twitter.com'}, {'auth_token'}),
     'FACEBOOK': ({'facebook.com', 'www.facebook.com'}, {'c_user'}),
-    'REDDIT': ({'reddit.com', 'www.reddit.com'}, {'reddit_session', 'token_v2'}),
     'VK': ({'vk.com', 'vk.ru', 'login.vk.com'}, {'remixsid'}),
     'VIMEO': ({'vimeo.com'}, {'vimeo'}),
 }

@@ -18,13 +18,13 @@ def failure_category(exc: Exception) -> str:
         return 'LiveStream'
     if "confirm you’re not a bot" in message or "confirm you're not a bot" in message:
         return 'PlatformBotCheck'
-    if any(word in message for word in ('429', 'rate limit', 'rate-limited', 'too many requests')):
+    if bot.http_status(message, 429) or any(word in message for word in ('rate limit', 'rate-limited', 'too many requests')):
         return 'RateLimited'
     if any(word in message for word in ('login', 'sign in', 'private', 'cookies')):
         return 'AccessRequired'
-    if any(word in message for word in ('403', 'forbidden', 'blocked')):
+    if bot.http_status(message, 403) or any(word in message for word in ('forbidden', 'blocked')):
         return 'SourceBlocked'
-    if any(word in message for word in ('404', 'not found', 'expired', 'unavailable')):
+    if bot.http_status(message, 404) or any(word in message for word in ('not found', 'expired', 'unavailable')):
         return 'SourceUnavailable'
     if any(word in message for word in ('incomplete', 'truncated')):
         return 'IncompleteSource'
