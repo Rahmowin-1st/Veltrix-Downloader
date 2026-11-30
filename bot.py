@@ -3985,7 +3985,13 @@ def _fetch_public_page_once(url: str, *, extra_headers: dict[str, str] | None = 
                     if size > 12 * 1024 * 1024:
                         raise RuntimeError("Public page exceeds metadata size limit")
                     chunks.append(chunk)
-                return httpx.Response(response.status_code, headers=response.headers,
+                # iter_bytes() already decoded the body. Keeping Content-Encoding
+                # would make httpx decode it a second time ("brotli: decoder
+                # failed"), which broke YouTube Community posts and Instagram
+                # share links whenever the site compressed its page.
+                headers = [(name, value) for name, value in response.headers.multi_items()
+                           if name.lower() not in {'content-encoding', 'content-length', 'transfer-encoding'}]
+                return httpx.Response(response.status_code, headers=headers,
                                       content=b"".join(chunks), request=response.request)
     raise RuntimeError("Too many page redirects")
 

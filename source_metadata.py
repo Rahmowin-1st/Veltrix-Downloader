@@ -73,7 +73,12 @@ def youtube_photo_entries(attachment: dict) -> list[dict]:
             host = parsed.hostname or ''
             if parsed.scheme == 'https' and (host.endswith('.googleusercontent.com') or host in {'i.ytimg.com', 'yt3.ggpht.com'}):
                 formats.append(row)
-        entries.append({'kind': 'image', 'formats': sorted(formats, key=media_quality, reverse=True)})
+        formats.sort(key=media_quality, reverse=True)
+        # The listed sizes stop at 640 px, re-encoded as WebP. "=s0" asks
+        # Google's image server for the uploaded original in full size.
+        if formats and re.search(r'=s\d+[\w-]*$', formats[0]['url']) and 'ytimg' not in formats[0]['url']:
+            formats.insert(0, {'url': re.sub(r'=s\d+[\w-]*$', '=s0', formats[0]['url'])})
+        entries.append({'kind': 'image', 'formats': formats})
     return entries
 
 

@@ -35,7 +35,8 @@ SAMPLES = {
         'short link': 'https://youtu.be/jNQXAC9IVRw',
         'Shorts': 'https://www.youtube.com/shorts/k5Z7sFwFF7Q',
         'Music': 'https://music.youtube.com/watch?v=jNQXAC9IVRw',
-        'community photos': 'https://www.youtube.com/post/Ugkxvw3nKUJFYnzgAx5YBGKZ5wuaHdkelGlO',
+        'community photo': 'https://www.youtube.com/post/Ugkxvw3nKUJFYnzgAx5YBGKZ5wuaHdkelGlO',
+        'community video': 'https://www.youtube.com/post/Ugkxaa9mMRFnJPNtrqaSf8v2JaTPaHV55AU4',
     },
     'instagram': {
         'reel': 'https://www.instagram.com/natgeo/reel/DfAWxdIFmVB/',
@@ -43,6 +44,10 @@ SAMPLES = {
         'photo post': 'https://www.instagram.com/natgeo/p/DeuOR-CjKE9/',
         'carousel': 'https://www.instagram.com/natgeo/p/Df147tCiAyB/',
         'carousel 2': 'https://www.instagram.com/natgeo/p/DgUglK5jGli/',
+        'mixed carousel': 'https://www.instagram.com/instagram/p/Df-N5-km8V4/',
+        'mixed carousel 2': 'https://www.instagram.com/instagram/p/Df75lxnmIrF/',
+        'large photo': 'https://www.instagram.com/instagram/p/Df5WFYiJXmA/',
+        'highlight': 'https://www.instagram.com/stories/highlights/18032893448824228/',
     },
     'snapchat': {
         'Spotlight': 'https://www.snapchat.com/@nasa/spotlight/W7_EDlXWTBiXAEEniNoMPwAAYeG9xcGd0ZWd3AZ14BVv0AZ14BQkrAAAAAQ',
