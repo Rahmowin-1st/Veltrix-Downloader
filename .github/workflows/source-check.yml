@@ -1,0 +1,46 @@
+name: Source check
+
+# Runs links through the bot's real download path from a datacenter address,
+# like Render's, without Telegram. Actions → Source check → Run workflow:
+# leave "links" empty to check every platform with sample links.
+on:
+  workflow_dispatch:
+    inputs:
+      links:
+        description: 'Public links separated by spaces (empty: sample links of every platform)'
+        required: false
+        default: ''
+      mode:
+        description: 'auto, original or mp3_320'
+        required: false
+        default: 'auto'
+  push:
+    branches: ['source-check/**']
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install -r requirements.txt
+          sudo apt-get update -qq && sudo apt-get install -y ffmpeg
+
+      - name: Check links
+        env:
+          LINKS: ${{ inputs.links }}
+          MODE: ${{ inputs.mode || 'auto' }}
+        run: |
+          if [ -n "$LINKS" ]; then
+            python source_check.py --mode "$MODE" $LINKS
+          else
+            python source_check.py --mode "$MODE" --samples
+          fi

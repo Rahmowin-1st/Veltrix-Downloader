@@ -26,6 +26,12 @@ API_METHOD = re.compile(r'[A-Za-z][A-Za-z0-9_]{0,63}\Z')
 REQUEST_ID = re.compile(r'[a-f0-9]{24}\Z')
 JOB_ID = re.compile(r'[a-f0-9]{12}\Z')
 ERROR_CLASS = re.compile(r'[A-Za-z][A-Za-z0-9_]{0,63}\Z')
+# Platform keys of bot.PLATFORMS (kept here so the relay does not import the bot).
+RELAY_PLATFORMS = frozenset({
+    'youtube', 'instagram', 'snapchat', 'pinterest', 'tiktok', 'twitter', 'facebook', 'bluesky',
+    'vk', 'twitch', 'vimeo', 'soundcloud', 'dailymotion', 'okru', 'rutube', 'kick', 'streamable',
+    'unknown',
+})
 MEDIA_METHODS = {'sendPhoto', 'sendVideo', 'sendMediaGroup', 'sendAudio',
                  'sendAnimation', 'sendDocument', 'sendVoice'}
 MAX_RECEIPT_BYTES = 2_000_000
@@ -131,7 +137,7 @@ def relay_handler(token: str, upstream: str = 'https://api.telegram.org', client
                     ident, platform, stage = event['job'], event['platform'], event['stage']
                     error, items = event.get('error', 'none'), event.get('items', 0)
                     if (not JOB_ID.fullmatch(ident)
-                            or platform not in {'youtube', 'instagram', 'snapchat', 'pinterest', 'unknown'}
+                            or platform not in RELAY_PLATFORMS
                             or stage not in {'downloading', 'prepared', 'uploading', 'delivered', 'failed', 'interrupted'}
                             or not isinstance(error, str) or not ERROR_CLASS.fullmatch(error)
                             or not isinstance(items, int) or not 0 <= items <= 100):

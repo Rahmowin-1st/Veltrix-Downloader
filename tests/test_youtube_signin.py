@@ -222,7 +222,7 @@ class YouTubeBlockMessageTests(unittest.TestCase):
             signed_out.write_bytes(jar(('.youtube.com', 'PREF', 'x', FUTURE)))
             missing, incomplete, rejected = self.message(''), self.message(str(signed_out)), self.message(str(signed_in))
         self.assertIn('automated-traffic check', missing)
-        self.assertIn('Instagram, Snapchat and Pinterest links still work', missing)
+        self.assertIn('Links from other platforms still work', missing)
         self.assertIn('sign-in is incomplete', incomplete)
         self.assertIn('no longer accepts the bot’s sign-in', rejected)
         for text in (missing, incomplete, rejected):
