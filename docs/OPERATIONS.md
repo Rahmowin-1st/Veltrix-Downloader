@@ -56,17 +56,7 @@ Explicit YouTube playlists stay on the collection-capable built-in route.
 | YouTube | yt-dlp + yt-dlp-ejs + Deno + ffmpeg, plus matching Community post metadata | Videos, Shorts, clips, archived streams and explicit playlists. Community post image attachments and linked video when exposed |
 | Instagram | parth-dl, gallery-dl and yt-dlp | Public Reels, posts, shared links, and ordered mixed image/video carousels |
 | Snapchat | Exact Spotlight, Story and Highlight metadata, with CDN and HLS download | Spotlight videos and public story or highlight photos/videos, including a specific snap selected by the link |
-| Pinterest | Exact Pin Resource, gallery-dl or embedded page JSON + direct media/HLS | Images, GIFs, video, mixed carousels/Idea Pin pages and exposed audio blocks; no poster substitution |
-| TikTok | yt-dlp, gallery-dl for `/photo/` links and as fallback | Videos and short links (`vm.`/`vt.tiktok.com`); photo slideshows in order with their music kept for MP3 |
-| X | gallery-dl first, then yt-dlp | Every photo and video of a tweet in order, including tweets with several videos |
-| Facebook | yt-dlp | Public videos, Reels and `fb.watch` links |
-| Bluesky | yt-dlp, then gallery-dl | Post videos and images |
-| VK, OK, Rutube | yt-dlp | Public videos |
-| Twitch, Kick | yt-dlp | Clips and past broadcasts (VODs); a stream that is still live is refused |
-| Vimeo, Dailymotion, Streamable | yt-dlp | Public videos |
-| SoundCloud | yt-dlp | Single tracks as audio and MP3 |
-
-The sites below Pinterest use yt-dlp's own extractors for that site and nothing else (`extractors` in `bot.PLATFORMS`). A post whose card links to another site, or a profile, channel or album link, is answered with an explanation instead of downloading something else. Their videos get the same playable selection as YouTube (H.264/AAC first, live and overlong media refused, rendition capped to the delivery budget). Reddit is not offered: it refuses datacenter addresses such as Render's. Likee is not offered while its yt-dlp extractor is broken.
+| Pinterest | Exact Pin Resource, gallery-dl or embedded page JSON + direct media/HLS | Images, GIFs, video, mixed carousels/Idea Pin pages and exposed audio blocks on every Pinterest country site (`pinterest.es`, `ru.pinterest.com`, …) and `pin.it`; no poster substitution |
 
 This is an implementation support matrix, **not a claim that every current URL was tested live**.
 Expired/deleted/private posts, unavailable music, DRM, unsupported page schemas and platform blocks can fail.
@@ -206,7 +196,6 @@ The same sign-in route works for Instagram and Pinterest. Each platform takes th
 | `youtube_cookies.txt` | Passes YouTube's server check. Unlisted videos, and private videos shared with that account | yt-dlp |
 | `instagram_cookies.txt` | Posts, Reels, carousels, Stories and Highlights of private accounts that this account follows | gallery-dl first, then yt-dlp |
 | `pinterest_cookies.txt` | Pins and secret boards that this account owns or collaborates on | gallery-dl and yt-dlp after the public Pin route |
-| `tiktok_cookies.txt`, `twitter_cookies.txt`, `facebook_cookies.txt`, `vk_cookies.txt`, `vimeo_cookies.txt` | Posts that site shows only to signed-in accounts, such as Facebook videos for registered users | yt-dlp, and gallery-dl for TikTok and X |
 
 A Snapchat account adds nothing on a server. Snapchat plays private and friends-only Snaps, and Spotlights it keeps off the web, only in its app.
 
@@ -216,7 +205,7 @@ The startup log reports each file as `missing`, `signed-out`, `signed-in` or `pr
 
 ### Checking sources without Telegram
 
-`python source_check.py <link> …` runs links through the real download path and prints the platform, items, resolution, audio and duration; `python source_check.py --samples` checks every yt-dlp site with sample links from yt-dlp's own tests. In GitHub, **Actions → Source check → Run workflow** does the same from a datacenter address like Render's (leave the links empty for every site). Pushing to a `source-check/…` branch also runs it. A datacenter check is close to Render, but YouTube there still needs the owner's sign-in.
+`python source_check.py <link> …` runs links through the real download path and prints the platform, items, resolution, audio and duration; `--mode mp3_320` checks the MP3 route. `python source_check.py --samples` checks one public sample of every media type of the four platforms (YouTube video, Shorts, Music and Community posts; Instagram reels, photos, mixed carousels and highlights; Snapchat Spotlights, stories and highlights; Pinterest video, image and Idea Pins). Replace a sample in `SAMPLES` when its post disappears. In GitHub, **Actions → Source check → Run workflow** does the same from a datacenter address like Render's (leave the links empty for the samples); pushing to a `source-check/…` branch also runs it. YouTube there meets the bot check, because the owner's sign-in exists only on Render.
 
 ### Extractor updates
 

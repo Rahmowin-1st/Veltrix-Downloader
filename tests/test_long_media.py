@@ -436,7 +436,7 @@ class DeliveryFeedbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('only in the app', snap)
         quota = bot.friendly_error('youtube', bot.VidFetchQuotaExceeded('VidFetch create HTTP 402'))
         self.assertIn('allowance is used up', quota)
-        self.assertIn('Links from other platforms', quota)
+        self.assertIn('Instagram, Snapchat and Pinterest links still work', quota)
 
     def test_youtube_providers_back_up_an_expired_cookie(self):
         with patch.dict('os.environ', {'YOUTUBE_COOKIES_B64': 'x', 'YOUTUBE_COOKIE_FILE': '/tmp/cookies',
