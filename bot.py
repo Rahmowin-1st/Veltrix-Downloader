@@ -385,6 +385,24 @@ def deno_launcher(real: str | None) -> str | None:
 
 
 DENO_LAUNCHER = deno_launcher(DENO_BIN)
+# yt-dlp keeps solved YouTube signature functions and, enabled below, the
+# player script that its challenge solver has already parsed. Parsing the
+# 2.5 MB player is most of Deno's work (3.3 s -> 1.1 s per job on a laptop,
+# about 25 s on Render Free's 0.1 CPU) and its memory peak. Render Free
+# clears this folder on a restart, so old players never pile up.
+YTDLP_CACHE_DIR = DATA_DIR / 'ytdlp-cache'
+
+
+def enable_player_cache() -> bool:
+    try:
+        from yt_dlp.extractor.youtube.jsc._builtin.ejs import EJSBaseJCP
+    except ImportError:  # pragma: no cover - older yt-dlp without the solver
+        return False
+    EJSBaseJCP._ENABLE_PREPROCESSED_PLAYER_CACHE = True
+    return True
+
+
+PLAYER_CACHE = enable_player_cache()
 
 
 def global_sem() -> asyncio.Semaphore:
@@ -887,7 +905,7 @@ def base_ydl_opts(tmpdir: str) -> dict[str, Any]:
         "outtmpl": str(out / "%(playlist_index)05d_%(extractor)s_%(id)s_%(title).80B.%(ext)s"),
         "restrictfilenames": True,
         "overwrites": True,
-        "cachedir": False,
+        "cachedir": str(YTDLP_CACHE_DIR),
         "merge_output_format": "mkv",
         "age_limit": 17,
         "skip_unavailable_fragments": False,

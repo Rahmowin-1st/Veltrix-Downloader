@@ -59,6 +59,17 @@ class CommunityImageTests(unittest.TestCase):
         self.assertEqual(urls, [f'{base}=s0', f'{base}=s640-rw-nd-v1', f'{base}=s288-rw-nd-v1'])
 
 
+class PlayerCacheTests(unittest.TestCase):
+    def test_youtube_challenge_work_is_kept_between_jobs(self):
+        from yt_dlp.extractor.youtube.jsc._builtin.ejs import EJSBaseJCP
+
+        self.assertTrue(bot.PLAYER_CACHE)
+        self.assertTrue(EJSBaseJCP._ENABLE_PREPROCESSED_PLAYER_CACHE)
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(bot.base_ydl_opts(folder)['cachedir'], str(bot.DATA_DIR / 'ytdlp-cache'))
+
+
 class ErrorTextTests(unittest.TestCase):
     def test_status_digits_inside_a_media_id_are_not_an_http_status(self):
         self.assertNotIn('rate-limited', bot.friendly_error('youtube', RuntimeError('ERROR: [youtube] a4291bc: boom')))

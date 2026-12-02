@@ -192,6 +192,7 @@ With a signed-in session, yt-dlp uses YouTube clients whose stream URLs must be 
 - runs one job at a time on hosts with at most 768 MB of memory unless `MAX_CONCURRENT_JOBS` is set;
 - does not retry another format selector after a solver failure, tells the user to try again in a minute, and adds the solver's own warning to the `worker youtube:` log line (`YouTube JS challenge: …`);
 - logs `Resources: memory limit=…, concurrent jobs=…, YouTube JS runtime=deno …` at startup.
+- keeps yt-dlp's cache in `DATA_DIR/ytdlp-cache` and turns on its cache of the already parsed player script (upstream leaves it off because it never prunes old players; Render Free clears the folder on every restart). Parsing the 2.5 MB player is most of Deno's work: solving one challenge took 3.3 s without it and 1.1 s with it on a laptop, which on Render's 0.1 CPU is roughly 25 s against 8 s per YouTube job.
 
 ### Owner accounts on every platform
 
