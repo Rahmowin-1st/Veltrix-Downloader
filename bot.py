@@ -50,7 +50,7 @@ from transfer import TransferLimit
 from vidfetch_provider import VidFetchQuotaExceeded
 
 load_dotenv()
-VERSION = "10.6.0"
+VERSION = "10.7.0"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 TELEGRAM_RELAY_BASE = os.getenv('TELEGRAM_RELAY_BASE', '').strip().rstrip('/')
 if TELEGRAM_RELAY_BASE == '0':
@@ -3044,7 +3044,8 @@ class LargeUploadFailed(RuntimeError):
     """MTProto could not take a large file; the Bot API route is used instead."""
 
 
-async def upload_large_items(items: list[PreparedMedia], progress: dict | None) -> list[PreparedMedia]:
+async def upload_large_items(items: list[PreparedMedia], progress: dict | None,
+                             chat_id: int | None = None) -> list[PreparedMedia]:
     """Upload files above the Bot API limit through the bot's MTProto session."""
     import telegram_mtproto
     result = []
@@ -3069,7 +3070,7 @@ async def upload_large_items(items: list[PreparedMedia], progress: dict | None) 
                 byte_range=item.byte_range,
                 duration=meta.get('duration') or 0, width=meta.get('width') or 0, height=meta.get('height') or 0,
                 title=meta.get('title'), performer=meta.get('performer'), thumb=meta.get('thumb'),
-                on_progress=counted)
+                on_progress=counted, chat_id=chat_id)
         except Exception as exc:
             telegram_mtproto.mark_failed(exc)
             raise LargeUploadFailed('Large upload unavailable') from exc
@@ -3092,6 +3093,75 @@ def _input_file(item: PreparedMedia, stack: ExitStack, progress: dict | None, at
     return InputFile(file, filename=item.filename or item.path.name, attach=attach, read_file_handle=False)
 
 
+def telegram_fields(kind: str, meta: dict | None) -> dict[str, Any]:
+    """Duration, size and tags Telegram shows for a video, GIF or audio."""
+    meta = meta or {}
+    if kind in {'video', 'animation'}:
+        return {key: int(round(meta[key])) for key in ('duration', 'width', 'height') if meta.get(key)}
+    if kind == 'audio':
+        fields = {key: meta[key] for key in ('title', 'performer') if meta.get(key)}
+        if meta.get('duration'):
+            fields['duration'] = int(round(meta['duration']))
+        return fields
+    return {}
+
+
+def remember_sent_batch(progress: dict, result, batch: list['PreparedMedia'], label: str) -> None:
+    """Keep the file_ids of a delivered batch so the post can be sent again instantly."""
+    from delivery_cache import sent_media
+    messages = list(result) if isinstance(result, (list, tuple)) else [result]
+    stored = [sent_media(message) for message in messages]
+    if (len(stored) != len(batch) or not all(stored)
+            or (len(batch) > 1 and any(kind == 'animation' for kind, _ in stored))):
+        # A GIF cannot be sent in an album again; download such posts fresh.
+        progress['cache_incomplete'] = True
+        return
+    progress.setdefault('cache_batches', []).append({'label': label, 'items': [
+        {'kind': kind, 'file_id': file_id, 'fields': telegram_fields(kind, item.meta)}
+        for (kind, file_id), item in zip(stored, batch)]})
+
+
+async def send_cached_delivery(msg, entry: dict, progress: dict) -> int:
+    """Send a post again by Telegram file_id: no download, conversion or upload."""
+    classes = {'image': InputMediaPhoto, 'video': InputMediaVideo, 'audio': InputMediaAudio,
+               'document': InputMediaDocument}
+    sent = 0
+    for batch in entry['batches']:
+        items = batch['items']
+        label = batch.get('label') or None
+
+        async def send_once():
+            if len(items) == 1:
+                item = items[0]
+                kind, file_id, fields = item['kind'], item['file_id'], dict(item.get('fields') or {})
+                if kind == 'image':
+                    return await msg.reply_photo(photo=file_id, caption=label)
+                if kind == 'video':
+                    return await msg.reply_video(video=file_id, caption=label, supports_streaming=True, **fields)
+                if kind == 'animation':
+                    return await msg.reply_animation(animation=file_id, caption=label, **fields)
+                if kind == 'audio':
+                    return await msg.reply_audio(audio=file_id, caption=label, **fields)
+                return await msg.reply_document(document=file_id, caption=label)
+            media = []
+            for offset, item in enumerate(items):
+                kind, fields = item['kind'], dict(item.get('fields') or {})
+                extra = {'supports_streaming': True, **fields} if kind == 'video' else fields if kind == 'audio' else {}
+                media.append(classes[kind](
+                    media=item['file_id'], caption=label if offset == 0 else None, **extra))
+            return await msg.reply_media_group(media=media)
+
+        result = await _retry_telegram(send_once)
+        sent += len(items)
+        progress['sent'] = sent
+        progress['last_message'] = result[-1] if isinstance(result, (list, tuple)) and result else result
+        progress['last_message_is_album'] = len(items) > 1
+    progress['delivered_kinds'] = list(entry.get('kinds') or [])
+    progress['video_sizes'] = {tuple(size) for size in entry.get('video_sizes') or []}
+    progress['delivered_bytes'] = int(entry.get('bytes') or 0)
+    return sent
+
+
 async def send_album(msg, files: list[Path], caption: str, tmp: Path, progress: dict | None = None,
                      *, originals: bool = False) -> int:
     """Preserve order; group compatible native types in batches of at most ten."""
@@ -3106,7 +3176,7 @@ async def send_album(msg, files: list[Path], caption: str, tmp: Path, progress: 
         if large and any((item.byte_range[1] if item.byte_range else item.path.stat().st_size) > MAX_BYTES
                          for item in items):
             try:
-                items = await upload_large_items(items, progress)
+                items = await upload_large_items(items, progress, getattr(msg, 'chat_id', None))
             except LargeUploadFailed:
                 # Nothing was sent yet. Split this source for the Bot API limit.
                 log.warning('Large upload unavailable; using %s-byte parts', MAX_BYTES)
@@ -3198,6 +3268,7 @@ async def send_album(msg, files: list[Path], caption: str, tmp: Path, progress: 
         if progress is not None:
             progress["last_message"] = result[-1] if isinstance(result, (list, tuple)) and result else result
             progress["last_message_is_album"] = len(batch) > 1
+            remember_sent_batch(progress, result, batch, label)
         sent += len(batch)
         if progress is not None:
             progress["sent"] = sent
@@ -3724,7 +3795,79 @@ async def run_job(
         metric_add("queued_jobs", 1)
 
     updates.start(progress, lambda: read_worker_progress(tmp) if progress['stage'] == 'download' else {})
+
+    async def finish_delivery(sources: list[Path], silent_videos: int, delivered_kinds: list[str], sent: int,
+                              title: str, uploader: str, note: str = '') -> None:
+        # Offer one MP3 action for every delivered post. A silent
+        # rendition can be rechecked through the other extractors
+        # when clicked; if none exposes sound, report that clearly.
+        markup = None
+        try:
+            markup = await asyncio.to_thread(post_mp3_button, uid, url, sources, title,
+                                             refresh_audio=bool(silent_videos), uploader=uploader)
+        except OSError:
+            log.warning("Media delivered; MP3 action could not be saved")
+        attached = False
+        last_message = progress.get("last_message")
+        if (markup is not None and last_message is not None
+                and not progress.get("last_message_is_album")
+                and hasattr(last_message, 'edit_reply_markup')):
+            try:
+                await last_message.edit_reply_markup(reply_markup=markup,
+                                                     connect_timeout=8, read_timeout=8)
+                attached = True
+            except TelegramError as exc:
+                log.info("Media keyboard attachment failed: %s", type(exc).__name__)
+        if markup is not None and not attached:
+            # Place the action after the album so it stays visible.
+            # Telegram rejects inline keyboards on grouped media.
+            try:
+                await _retry_telegram(lambda: msg.reply_text("🎵 MP3", reply_markup=markup))
+                attached = True
+            except TelegramError as exc:
+                log.info("MP3 message unavailable: %s", type(exc).__name__)
+        summary = delivered_summary(progress.get('delivered_kinds', delivered_kinds), sent)
+        details = delivery_details(progress, summary.removeprefix('✅ Delivered · '))
+        await updates.complete('✅', 'Media delivered', f'{details} · {note}' if note else details,
+                               reply_markup=None if attached else markup)
+
     try:
+        cached_post = None
+        if not refresh_audio and ((mode == AUTO_MODE and not cached_sources)
+                                  or (mode in AUDIO_PRESETS and selected_audio_index is None)):
+            import delivery_cache
+            cached_post = await asyncio.to_thread(delivery_cache.lookup, url, mode)
+        if cached_post is not None:
+            # Telegram already holds this post's files: send them by file_id.
+            async with lock:
+                progress.update(phase='Sending the saved copy', stage='upload')
+                mark_state("sending")
+                try:
+                    sent = await send_cached_delivery(msg, cached_post, progress)
+                except BadRequest as exc:
+                    if progress['sent']:
+                        raise
+                    # A file_id Telegram no longer accepts: download it again.
+                    log.info('Job %s saved copy refused (%s); downloading again', event_id, type(exc).__name__)
+                    await asyncio.to_thread(delivery_cache.forget, url, mode)
+                    cached_post = None
+            if cached_post is not None:
+                delivered = True
+                mark_state("done")
+                await updates.stop()
+                log.info('Job %s platform=%s delivered from saved copy items=%s', event_id, source, sent)
+                if mode in AUDIO_PRESETS:
+                    summary = f'{sent} audio files or parts' if sent > 1 else '1 audio file'
+                    await updates.complete('✅', 'MP3 delivered',
+                                           f"{delivery_details(progress, summary)} · ⚡ instant")
+                else:
+                    await finish_delivery([], int(cached_post.get('silent_videos') or 0),
+                                          list(cached_post.get('kinds') or []), sent,
+                                          str(cached_post.get('title') or ''),
+                                          str(cached_post.get('uploader') or ''), note='⚡ instant')
+                metric_add("jobs_succeeded", 1)
+                await report_job_event(event_id, source, 'delivered', items=sent)
+                return
         async with lock, global_sem():
             if queued:
                 metric_add("queued_jobs", -1)
@@ -3781,6 +3924,12 @@ async def run_job(
                     raise RuntimeError("No accessible audio track")
                 delivered = True
                 mark_state("done")
+                if (selected_audio_index is None and not progress.get('cache_incomplete')
+                        and progress.get('cache_batches')):
+                    import delivery_cache
+                    await asyncio.to_thread(delivery_cache.store, url, mode, {
+                        'batches': progress['cache_batches'], 'kinds': ['audio'] * sent,
+                        'bytes': progress.get('delivered_bytes', 0)})
                 summary = f'{sent} audio files or parts' if sent > 1 else '1 audio file'
                 await updates.complete('✅', 'MP3 delivered', delivery_details(progress, summary))
             else:
@@ -3803,40 +3952,18 @@ async def run_job(
                 # Persist delivery before optional cache/status operations.
                 mark_state("done")
                 await updates.stop()
+                if mode == AUTO_MODE and not progress.get('cache_incomplete') and progress.get('cache_batches'):
+                    import delivery_cache
+                    await asyncio.to_thread(delivery_cache.store, url, mode, {
+                        'batches': progress['cache_batches'],
+                        'kinds': list(progress.get('delivered_kinds', delivered_kinds)),
+                        'video_sizes': [list(size) for size in progress.get('video_sizes', ())],
+                        'bytes': progress.get('delivered_bytes', 0),
+                        'title': str(meta.get('title') or ''), 'uploader': str(meta.get('uploader') or ''),
+                        'silent_videos': silent_videos})
                 sources = await asyncio.to_thread(audio_sources, files, tmp / "soundtrack")
-                # Offer one MP3 action for every delivered post. A silent
-                # rendition can be rechecked through the other extractors
-                # when clicked; if none exposes sound, report that clearly.
-                markup = None
-                try:
-                    markup = await asyncio.to_thread(post_mp3_button, uid, url, sources,
-                                                     str(meta.get('title') or ''), refresh_audio=bool(silent_videos),
-                                                     uploader=str(meta.get('uploader') or ''))
-                except OSError:
-                    log.warning("Media delivered; MP3 action could not be saved")
-                attached = False
-                last_message = progress.get("last_message")
-                if (markup is not None and last_message is not None
-                        and not progress.get("last_message_is_album")
-                        and hasattr(last_message, 'edit_reply_markup')):
-                    try:
-                        await last_message.edit_reply_markup(reply_markup=markup,
-                                                             connect_timeout=8, read_timeout=8)
-                        attached = True
-                    except TelegramError as exc:
-                        log.info("Media keyboard attachment failed: %s", type(exc).__name__)
-                if markup is not None and not attached:
-                    # Place the action after the album so it stays visible.
-                    # Telegram rejects inline keyboards on grouped media.
-                    try:
-                        await _retry_telegram(lambda: msg.reply_text("🎵 MP3", reply_markup=markup))
-                        attached = True
-                    except TelegramError as exc:
-                        log.info("MP3 message unavailable: %s", type(exc).__name__)
-                summary = delivered_summary(progress.get('delivered_kinds', delivered_kinds), sent)
-                await updates.complete('✅', 'Media delivered',
-                                       delivery_details(progress, summary.removeprefix('✅ Delivered · ')),
-                                       reply_markup=None if attached else markup)
+                await finish_delivery(sources, silent_videos, delivered_kinds, sent,
+                                      str(meta.get('title') or ''), str(meta.get('uploader') or ''))
             metric_add("jobs_succeeded", 1)
             await report_job_event(event_id, source, 'delivered', items=sent)
     except Exception as exc:

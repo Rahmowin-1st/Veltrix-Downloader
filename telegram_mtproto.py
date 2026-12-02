@@ -29,6 +29,13 @@ PERSISTENT_ID_VERSION = 4
 # the file reference that a freshly uploaded document needs.
 PERSISTENT_ID_MINOR = 30
 PART_SIZE_KB = 512
+# Files above 10 MB are "big" for Telegram (saveBigFilePart).
+BIG_FILE_BYTES = 10 * 1024 * 1024
+# Upload requests in flight at once (8 x 512 KB of memory).
+PARALLEL_PARTS = max(1, min(int(os.getenv('MTPROTO_PARALLEL_PARTS', '8') or 8), 16))
+# Errors that mean "not this peer"; any other error stops the upload.
+PEER_ERRORS = {'PeerIdInvalidError', 'InputUserDeactivatedError', 'ChatIdInvalidError',
+               'ChannelInvalidError', 'ChannelPrivateError', 'UserIdInvalidError'}
 _client = None
 _client_loop = None
 _lock: asyncio.Lock | None = None
@@ -167,9 +174,79 @@ def _mime(kind: str, filename: str) -> str:
     return mimetypes.guess_type(filename)[0] or 'application/octet-stream'
 
 
+async def _upload_parallel(client, stream, size: int, filename: str, on_progress=None):
+    """Send the parts of a big file several at a time.
+
+    Telethon's upload_file waits for each 512 KB part before sending the next,
+    which held a 162 MB video at about 3 MB/s. Telegram accepts the parts of a
+    big file in any order, so PARALLEL_PARTS requests stay in flight on the
+    same connection. Returns the InputFileBig that uploadMedia takes.
+    """
+    from telethon import helpers
+    from telethon.tl import functions, types
+
+    part_size = PART_SIZE_KB * 1024
+    total = (size + part_size - 1) // part_size
+    file_id = helpers.generate_random_long()
+    next_part = 0
+    done = 0
+    read_lock = asyncio.Lock()
+
+    async def worker() -> None:
+        nonlocal next_part, done
+        while True:
+            async with read_lock:
+                if next_part >= total:
+                    return
+                index = next_part
+                next_part += 1
+                stream.seek(index * part_size)
+                data = stream.read(part_size)
+            request = functions.upload.SaveBigFilePartRequest(file_id, index, total, data)
+            for attempt in range(3):
+                if await client(request):
+                    break
+                await asyncio.sleep(1 + attempt)
+            else:
+                raise RuntimeError('Telegram did not store an upload part')
+            done += len(data)
+            if on_progress is not None:
+                on_progress(done, size)
+
+    try:
+        # A failing part cancels the other workers before the caller reuses
+        # the stream for the one-part-at-a-time upload.
+        async with asyncio.TaskGroup() as group:
+            for _ in range(min(PARALLEL_PARTS, total)):
+                group.create_task(worker())
+    except BaseExceptionGroup as group_error:
+        raise group_error.exceptions[0] from None
+    return types.InputFileBig(file_id, total, filename)
+
+
+async def _media_peers(client, chat_id: int | None):
+    """Peers to associate an uploaded file with, most likely to be accepted first.
+
+    Telegram documents inputPeerEmpty for bots, but rejects it with
+    PEER_ID_INVALID today. The chat that receives the file works; Telethon
+    resolves a bot's chat with access_hash 0. The others stay as fallbacks.
+    """
+    from telethon.tl import types
+
+    if chat_id:
+        try:
+            yield await client.get_input_entity(chat_id)
+        except (ValueError, TypeError) as exc:
+            LOG.info('MTProto chat peer unavailable: %s', type(exc).__name__)
+        except Exception as exc:  # an RPC error while resolving: try the others
+            LOG.info('MTProto chat peer unavailable: %s', type(exc).__name__)
+    yield types.InputPeerEmpty()
+    yield types.InputPeerSelf()
+
+
 async def upload(path: Path, *, kind: str, bot_token: str, filename: str, byte_range=None,
                  duration: float = 0, width: int = 0, height: int = 0, title=None, performer=None,
-                 thumb: Path | None = None, on_progress=None) -> str:
+                 thumb: Path | None = None, on_progress=None, chat_id: int | None = None) -> str:
     """Upload one file (or byte range) and return its Bot API file_id."""
     from telethon.tl import functions, types
     from media_io import FileSlice
@@ -178,10 +255,24 @@ async def upload(path: Path, *, kind: str, bot_token: str, filename: str, byte_r
         raise ValueError('Unsupported large upload type')
     client = await _get_client(bot_token)
     size = byte_range[1] if byte_range else path.stat().st_size
+    started = time.monotonic()
     with path.open('rb') as handle:
         stream = FileSlice(handle, *byte_range) if byte_range else handle
-        uploaded = await client.upload_file(stream, file_size=size, file_name=filename,
-                                            part_size_kb=PART_SIZE_KB, progress_callback=on_progress)
+        uploaded = None
+        if size > BIG_FILE_BYTES:
+            try:
+                uploaded = await _upload_parallel(client, stream, size, filename, on_progress)
+            except Exception as exc:
+                # Flood waits and RPC errors: the one-part-at-a-time upload
+                # below still works and honours Telegram's waits itself.
+                LOG.info('Parallel upload stopped (%s); sending parts one at a time', type(exc).__name__)
+                if getattr(exc, 'seconds', None):
+                    raise
+                stream.seek(0)
+        if uploaded is None:
+            uploaded = await client.upload_file(stream, file_size=size, file_name=filename,
+                                                part_size_kb=PART_SIZE_KB, progress_callback=on_progress)
+    LOG.info('MTProto parts uploaded: bytes=%s seconds=%.1f', size, time.monotonic() - started)
     preview = None
     if thumb is not None and Path(thumb).is_file() and kind in {'video', 'animation'}:
         preview = await client.upload_file(str(thumb))
@@ -197,8 +288,23 @@ async def upload(path: Path, *, kind: str, bot_token: str, filename: str, byte_r
     media = types.InputMediaUploadedDocument(file=uploaded, mime_type=_mime(kind, filename),
                                              attributes=attributes, thumb=preview,
                                              force_file=True if kind == 'document' else None)
-    # Bots may associate an upload with "no chat"; the Bot API sends it next.
-    result = await client(functions.messages.UploadMediaRequest(peer=types.InputPeerEmpty(), media=media))
+    # The uploaded parts stay on Telegram's servers, so trying another peer
+    # costs one small request, never a second upload of the file.
+    result = None
+    rejected: Exception | None = None
+    async for peer in _media_peers(client, chat_id):
+        try:
+            result = await client(functions.messages.UploadMediaRequest(peer=peer, media=media))
+        except Exception as exc:
+            if type(exc).__name__ not in PEER_ERRORS:
+                raise
+            rejected = exc
+            LOG.info('MTProto media peer %s rejected: %s', type(peer).__name__, type(exc).__name__)
+            continue
+        LOG.info('MTProto media stored with peer %s', type(peer).__name__)
+        break
+    if result is None:
+        raise rejected or RuntimeError('Telegram accepted no peer for the uploaded media')
     document = getattr(result, 'document', None)
     if not isinstance(document, types.Document):
         raise RuntimeError('Telegram did not return the uploaded document')
