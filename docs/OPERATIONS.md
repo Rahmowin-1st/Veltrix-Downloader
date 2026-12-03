@@ -78,9 +78,15 @@ Text-only posts have no media attachment. Public community posts and short links
 
 ### Large uploads (up to 2 GB)
 
+Since v10.7.0 the uploaded file is stored for the chat that receives it. Telegram documents `inputPeerEmpty` for bots, but answered it with `PEER_ID_INVALID` on Render (2 December 2026), so a 162 MB video was uploaded once, refused, and sent again as four 49 MB parts. The bot now tries the receiving chat first, then `inputPeerEmpty` and `inputPeerSelf`, reusing the uploaded parts for each try. Parts are sent eight at a time (`MTPROTO_PARALLEL_PARTS`, 1–16) instead of one after another; if that fails, the one-at-a-time upload runs. The log line `MTProto media stored with peer …` names the peer Telegram accepted.
+
 The hosted Bot API accepts 50 MB per file. With `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` from [my.telegram.org](https://my.telegram.org) (*API development tools*, any app name), files above 50 MB are uploaded by the same bot through Telethon (MTProto) with `messages.uploadMedia` and no chat, then sent through the normal Bot API call using the returned `file_id`. Captions, buttons, replies and topics are unchanged and no updates are read. The session is stored in `DATA_DIR/mtproto.session` (or `TELEGRAM_SESSION`) and the bot token signs in again after a Render restart. If an upload fails, large uploads pause for ten minutes (or Telegram's flood wait) and the file is re-split into 49 MB parts, so delivery continues. Keep both values in Render's secret environment.
 
 An existing local Bot API server can be selected with `TELEGRAM_API_BASE=http://127.0.0.1:8081` instead; it also supports 2 GB files. A server must actually be installed and configured, and switching from Telegram's cloud server requires Telegram's documented `logOut` migration first.
+
+## Instant repeat deliveries
+
+Every delivered message carries a Telegram `file_id`. When the same YouTube video, Instagram post or Reel, Pinterest Pin or Snapchat Spotlight is requested again, in the playable mode or as MP3, the bot sends those file_ids: Telegram delivers them within a few seconds, with nothing downloaded, converted or uploaded, and the receipt ends with "⚡ instant". Stories, profiles and playlists change, so they are always downloaded fresh. If Telegram refuses a saved file_id before anything was sent, it is forgotten and the post is downloaded as usual. The index is `DATA_DIR/delivery_cache.sqlite3` (30 days, `DELIVERY_CACHE_DAYS`); on Render Free it is cleared whenever the service restarts or sleeps, which only means one normal download.
 
 ## Reliability
 
@@ -186,6 +192,7 @@ With a signed-in session, yt-dlp uses YouTube clients whose stream URLs must be 
 - runs one job at a time on hosts with at most 768 MB of memory unless `MAX_CONCURRENT_JOBS` is set;
 - does not retry another format selector after a solver failure, tells the user to try again in a minute, and adds the solver's own warning to the `worker youtube:` log line (`YouTube JS challenge: …`);
 - logs `Resources: memory limit=…, concurrent jobs=…, YouTube JS runtime=deno …` at startup.
+- keeps yt-dlp's cache in `DATA_DIR/ytdlp-cache` and turns on its cache of the already parsed player script (upstream leaves it off because it never prunes old players; Render Free clears the folder on every restart). Parsing the 2.5 MB player is most of Deno's work: solving one challenge took 3.3 s without it and 1.1 s with it on a laptop, which on Render's 0.1 CPU is roughly 25 s against 8 s per YouTube job.
 
 ### Owner accounts on every platform
 

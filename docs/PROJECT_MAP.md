@@ -35,6 +35,7 @@ flowchart LR
 | Isolated extraction | [`download_worker.py`](../download_worker.py), [`source_metadata.py`](../source_metadata.py), [`transfer.py`](../transfer.py), [`gallery-dl.conf`](../gallery-dl.conf) | Worker result and error categories, exact-post parsing and bounded CDN transfers |
 | YouTube and providers | [`vidfetch_provider.py`](../vidfetch_provider.py), [`newisty_provider.py`](../newisty_provider.py), [`youtube_public.py`](../youtube_public.py), [`cobalt_provider.py`](../cobalt_provider.py) | Provider integrations and public player fallback. `grab()` in `bot.py` defines the actual fallback order |
 | Media processing | [`media_io.py`](../media_io.py), [`media_process.py`](../media_process.py) | ffprobe validation, extension repair, audio muxing, keyframe-planned splitting, CPU-aware playback preparation, thumbnails, MP3 bitrate choice and subprocess limits |
+| Repeat deliveries | [`delivery_cache.py`](../delivery_cache.py) | File_ids of delivered posts, sent again instantly for the same post |
 | State and upload | [`runtime_jobs.py`](../runtime_jobs.py), [`telegram_network.py`](../telegram_network.py), [`telegram_relay.py`](../telegram_relay.py), [`telegram_mtproto.py`](../telegram_mtproto.py) | SQLite queue and recovery, Telegram timeouts, optional Termux relay and optional 2 GB MTProto uploads (sent by Bot API file_id) |
 | Render and secrets | [`render_free.py`](../render_free.py), [`render.yaml`](../render.yaml), [`source_auth.py`](../source_auth.py), [`.env.example`](../.env.example) | Cloud entry point, declared service, owner-authorized source sessions (sign-in state, per-job cookie copies) and config reference |
 | Extractor updates | [`refresh_extractors.py`](../refresh_extractors.py), [Refresh extractors](../.github/workflows/refresh-extractors.yml) | Nightly check that raises the yt-dlp and gallery-dl minimum versions after a stable release, tests them and commits to `main` |
@@ -55,6 +56,8 @@ flowchart LR
 Render Free uses a temporary filesystem. Jobs or cached files can be lost when the instance restarts. The owner manages credentials in Render Environment or a local `.env`. Keep the active Telegram receiver on one runtime per bot token.
 
 ## Version and evidence
+
+**v10.7.0** makes long videos arrive as one file and repeat requests instant. On 2 December 2026 a 1:54:41 YouTube video (162 MB, 1078×720) took 3 min 37 s and arrived in four parts: download 58 s, MTProto upload 56 s, then Telegram refused `inputPeerEmpty` with `PEER_ID_INVALID` and the bot sent the file again as four 49 MB parts (92 s). The upload is now stored for the receiving chat, its parts go up eight at a time, and a post delivered once is sent again by file_id. YouTube jobs reuse the challenge solver's parsed player (3.3 s → 1.1 s per solve on a laptop; Render's 0.1 CPU spent about 25 s before each download). Unit tests cover the peer order (an upload is never repeated for another peer), the parallel parts and their fallback, the saved-copy replay, its refusal and the posts that are never saved. Not yet verified on Render: which peer Telegram accepts and the real upload speed; the next long video shows both in the log.
 
 **v10.6.0** keeps the bot to YouTube, Instagram, Snapchat and Pinterest (the other sites added in v10.5.0 were removed at the owner's request) and fixes what a live check of every media type found:
 

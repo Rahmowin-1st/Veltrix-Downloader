@@ -112,6 +112,132 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(decode_file_id(value)['reference'], b'\x02\x03')
 
 
+class PeerIdInvalidError(Exception):
+    """Stands in for Telethon's error of the same name (matched by name)."""
+
+
+def stored_document():
+    from telethon.tl import types
+    return types.MessageMediaDocument(document=types.Document(
+        id=91, access_hash=-7, file_reference=b'\x05', date=None, mime_type='video/mp4',
+        size=4, dc_id=2, attributes=[]))
+
+
+class PeerAndParallelUploadTests(unittest.IsolatedAsyncioTestCase):
+    async def test_the_receiving_chat_is_tried_first_and_a_rejected_peer_reuses_the_upload(self):
+        from telethon.tl import functions, types
+        peers, uploads = [], []
+        chat_peer = types.InputPeerUser(user_id=5, access_hash=0)
+
+        class Client:
+            async def get_input_entity(self, chat_id):
+                self.asked = chat_id
+                return chat_peer
+
+            async def upload_file(self, file, **kwargs):
+                uploads.append(kwargs.get('file_name'))
+                return types.InputFile(id=1, parts=1, name='clip.mp4', md5_checksum='')
+
+            async def __call__(self, request):
+                assert isinstance(request, functions.messages.UploadMediaRequest)
+                peers.append(type(request.peer).__name__)
+                if request.peer is chat_peer:
+                    raise PeerIdInvalidError('PEER_ID_INVALID')
+                return stored_document()
+
+        client = Client()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'clip.mp4'
+            path.write_bytes(b'video')
+            with patch('telegram_mtproto._get_client', return_value=client):
+                value = await telegram_mtproto.upload(path, kind='video', bot_token='1:x',
+                                                      filename='clip.mp4', chat_id=5)
+        self.assertEqual(client.asked, 5)
+        self.assertEqual(peers, ['InputPeerUser', 'InputPeerEmpty'])
+        self.assertEqual(uploads, ['clip.mp4'])  # the file went up once
+        self.assertEqual(decode_file_id(value)['id'], 91)
+
+    async def test_other_errors_are_not_retried_with_another_peer(self):
+        from telethon.tl import types
+
+        class Client:
+            calls = 0
+
+            async def upload_file(self, file, **kwargs):
+                return types.InputFile(id=1, parts=1, name='clip.mp4', md5_checksum='')
+
+            async def __call__(self, request):
+                Client.calls += 1
+                raise ConnectionError('network down')
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'clip.mp4'
+            path.write_bytes(b'video')
+            with patch('telegram_mtproto._get_client', return_value=Client()):
+                with self.assertRaises(ConnectionError):
+                    await telegram_mtproto.upload(path, kind='video', bot_token='1:x', filename='clip.mp4')
+        self.assertEqual(Client.calls, 1)
+
+    async def test_big_files_send_several_parts_at_once_and_keep_every_byte(self):
+        from telethon.tl import functions, types
+        parts, in_flight, peak = {}, [0], [0]
+        data = bytes(range(256)) * 5000  # 1.28 MB: three 512 KB parts
+
+        class Client:
+            async def upload_file(self, *args, **kwargs):
+                raise AssertionError('the parallel route should be used')
+
+            async def __call__(self, request):
+                if isinstance(request, functions.upload.SaveBigFilePartRequest):
+                    in_flight[0] += 1
+                    peak[0] = max(peak[0], in_flight[0])
+                    await asyncio.sleep(0.01)
+                    in_flight[0] -= 1
+                    parts[request.file_part] = (request.file_total_parts, request.bytes)
+                    return True
+                self.media = request.media
+                return stored_document()
+
+        client = Client()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'big.mp4'
+            path.write_bytes(data)
+            progress = []
+            with patch('telegram_mtproto._get_client', return_value=client), \
+                    patch('telegram_mtproto.BIG_FILE_BYTES', 1):
+                await telegram_mtproto.upload(path, kind='video', bot_token='1:x', filename='big.mp4',
+                                              on_progress=lambda done, total: progress.append((done, total)))
+        self.assertEqual(sorted(parts), [0, 1, 2])
+        self.assertEqual({total for total, _ in parts.values()}, {3})
+        self.assertEqual(b''.join(parts[i][1] for i in range(3)), data)
+        self.assertGreater(peak[0], 1)
+        self.assertIsInstance(client.media.file, types.InputFileBig)
+        self.assertEqual(client.media.file.parts, 3)
+        self.assertEqual(progress[-1], (len(data), len(data)))
+
+    async def test_a_failed_parallel_upload_falls_back_to_one_part_at_a_time(self):
+        from telethon.tl import functions, types
+        uploaded = []
+
+        class Client:
+            async def upload_file(self, file, **kwargs):
+                uploaded.append(file.read())
+                return types.InputFileBig(id=2, parts=3, name='big.mp4')
+
+            async def __call__(self, request):
+                if isinstance(request, functions.upload.SaveBigFilePartRequest):
+                    raise RuntimeError('FILE_PART_INVALID')
+                return stored_document()
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'big.mp4'
+            path.write_bytes(b'x' * 1_200_000)
+            with patch('telegram_mtproto._get_client', return_value=Client()), \
+                    patch('telegram_mtproto.BIG_FILE_BYTES', 1):
+                await telegram_mtproto.upload(path, kind='video', bot_token='1:x', filename='big.mp4')
+        self.assertEqual(uploaded, [b'x' * 1_200_000])
+
+
 class ProviderQualityTests(unittest.TestCase):
     def test_vidfetch_sizes_in_any_listing_shape(self):
         info = {'qualities': [{'format': '1080p', 'size_bytes': 900}, {'quality': '720p', 'size': 400}],
