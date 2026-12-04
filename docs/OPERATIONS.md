@@ -103,6 +103,8 @@ Every delivered message carries a Telegram `file_id`. When the same YouTube vide
 - Isolated download process; a 60-minute configurable deadline (`JOB_TIMEOUT_SECONDS`) kills its process group, including downloader children.
 - CDN files are renamed after probing so their extension matches the bytes (Snapchat serves `.IRZXSOY` names).
 - ffprobe validates downloaded files; HTML/JSON masquerading as media is rejected.
+- Carousel, story and Idea Pin items download four at a time (`SOURCE_ITEM_WORKERS`, 1–8) and are assembled in source order; the first missing item in source order is reported.
+- A failing Instagram CDN edge (no DNS answer or no connection) is replaced by `scontent.cdninstagram.com` for the same signed path and skipped for ten minutes.
 - Carousel order is retained; failed entries, extractor error records and item caps are reported instead of silently truncating a post.
 - Snapchat will not substitute a recommended item when the requested Spotlight ID is missing.
 - Snapchat keeps some Spotlights out of the web: the page says "This Snap isn't available on web — Try watching it in the Snapchat app" (`data-resolved="unavailable"`), and the exact-ID lookup returns nothing. Only the signed-in app can play them, so the bot explains this and suggests a screen recording. A video or audio file sent in a private chat (up to 20 MB on api.telegram.org, 2 GB with a local Bot API server) is returned as MP3, named after its caption or file name. The bot does not imitate the Snapchat app with an account.

@@ -322,16 +322,25 @@ def instagram_extractor(downloader):
     return downloader
 
 
+# Pinterest video variants from best to worst when their listed sizes are equal.
+PINTEREST_VIDEO_RANK = {'V_720P': 9, 'V_EXP7': 8, 'V_EXP6': 7, 'V_EXP5': 6, 'V_EXP4': 5, 'V_EXP3': 4,
+                        'V_HLSV4': 3, 'V_HLSV3_WEB': 2, 'V_HLSV3_MOBILE': 1}
+
+
 def pinterest_entries(pin: dict) -> list[dict]:
     """Build the complete ordered list from one pin, with video taking priority."""
     def media(node):
         video = node.get("videos") or node.get("video")
         if video:
-            formats = [v for v in (video.get('video_list') or {}).values()
-                       if isinstance(v, dict) and v.get("url")]
-            if not formats:
+            variants = [(key, v) for key, v in (video.get('video_list') or {}).items()
+                        if isinstance(v, dict) and v.get("url")]
+            if not variants:
                 raise RuntimeError("Incomplete Pinterest video metadata; poster rejected")
-            formats.sort(key=media_quality, reverse=True)
+            # Pinterest often lists every variant with the same width and
+            # height; the key tells them apart (V_EXP7 2.2 Mbps 640x1138,
+            # V_EXP4 really 540x960, HLS mobile 360x640).
+            variants.sort(key=lambda kv: (media_quality(kv[1]), PINTEREST_VIDEO_RANK.get(kv[0], 0)), reverse=True)
+            formats = [v for _, v in variants]
             return {'kind': 'video', 'formats': formats,
                     'audio_urls': pinterest_post_audio_urls(node) if node is not pin else []}
         if node.get("is_video") or node.get("type") == "story_pin_video_block":

@@ -32,7 +32,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from threading import Lock, Thread
 from typing import Any
-from urllib.parse import parse_qs, urlencode, urljoin, urlparse
+from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
 from weakref import WeakValueDictionary
 
 import httpx
@@ -50,7 +50,7 @@ from transfer import TransferLimit
 from vidfetch_provider import VidFetchQuotaExceeded
 
 load_dotenv()
-VERSION = "10.7.0"
+VERSION = "10.8.0"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 TELEGRAM_RELAY_BASE = os.getenv('TELEGRAM_RELAY_BASE', '').strip().rstrip('/')
 if TELEGRAM_RELAY_BASE == '0':
@@ -224,6 +224,9 @@ def check_duration(seconds: Any) -> None:
 _progress_state = {'last': 0.0, 'phase': ''}
 
 
+_progress_lock = Lock()
+
+
 def report_progress(phase: str, done: float = 0, total: float = 0, *, label: str = '', speed: float = 0) -> None:
     """Share worker progress with the bot process through the job folder."""
     root = os.getenv('VELTRIX_JOB_ROOT')
@@ -235,11 +238,12 @@ def report_progress(phase: str, done: float = 0, total: float = 0, *, label: str
     _progress_state.update(last=now, phase=phase)
     path = Path(root) / 'progress.json'
     try:
-        tmp = path.with_name('progress.tmp')
-        tmp.write_text(json.dumps({'phase': phase, 'done': int(max(0, done or 0)),
-                                   'total': int(max(0, total or 0)), 'label': label,
-                                   'speed': float(max(0, speed or 0)), 'at': time.time()}))
-        tmp.replace(path)
+        with _progress_lock:
+            tmp = path.with_name('progress.tmp')
+            tmp.write_text(json.dumps({'phase': phase, 'done': int(max(0, done or 0)),
+                                       'total': int(max(0, total or 0)), 'label': label,
+                                       'speed': float(max(0, speed or 0)), 'at': time.time()}))
+            tmp.replace(path)
     except (OSError, ValueError, TypeError):
         pass
 
@@ -1642,19 +1646,69 @@ def transfer_progress(done: int, total: int) -> None:
     report_progress('download', done, total)
 
 
+# Instagram serves the same signed media path from any of its CDN hosts. A
+# regional edge that stops resolving or answering (seen on 4 December 2026:
+# every photo of a carousel timed out on one edge) is skipped for a while.
+INSTAGRAM_MAIN_CDN = 'scontent.cdninstagram.com'
+_failed_cdn_hosts: dict[str, float] = {}
+_failed_cdn_lock = Lock()
+
+
+def instagram_cdn_alternative(media_url: str) -> str | None:
+    parsed = urlparse(media_url)
+    host = (parsed.hostname or '').lower()
+    if host != INSTAGRAM_MAIN_CDN and (host.endswith('.fna.fbcdn.net') or host.endswith('.cdninstagram.com')):
+        return urlunparse(parsed._replace(netloc=INSTAGRAM_MAIN_CDN))
+    return None
+
+
+def usable_media_url(url: str) -> str | None:
+    """The URL to fetch, moving a failing Instagram CDN edge to the main host.
+
+    A broken edge often fails DNS itself, which the private-address check
+    (safe_remote_url) reports only after a long resolver timeout.
+    """
+    alternative = instagram_cdn_alternative(url)
+    if alternative is not None:
+        host = (urlparse(url).hostname or '').lower()
+        with _failed_cdn_lock:
+            failed = _failed_cdn_hosts.get(host, 0) > time.monotonic()
+        if failed:
+            return alternative if safe_remote_url(alternative) else None
+        if safe_remote_url(url):
+            return url
+        with _failed_cdn_lock:
+            _failed_cdn_hosts[host] = time.monotonic() + 600
+        log.info("Instagram CDN edge %s unreachable; using %s", host, INSTAGRAM_MAIN_CDN)
+        return alternative if safe_remote_url(alternative) else None
+    return url if safe_remote_url(url) else None
+
+
 def _download_direct_file(media_url: str, out: Path, *, referer: str, timeout: int = 45) -> bool:
     from transfer import download
-    try:
-        return download(media_url, out,
+    alternative = instagram_cdn_alternative(media_url)
+    host = (urlparse(media_url).hostname or '').lower()
+    with _failed_cdn_lock:
+        skip = alternative is not None and _failed_cdn_hosts.get(host, 0) > time.monotonic()
+    for attempt, candidate in enumerate([alternative] if skip else [media_url, alternative]):
+        if candidate is None:
+            continue
+        try:
+            if download(candidate, out,
                         headers={"User-Agent": DESKTOP_UA, "Referer": referer, "Accept": "*/*"},
                         safe_url=safe_remote_url, budget=check_download_budget,
                         max_bytes=MAX_SOURCE_BYTES, proxy=PROXY or None, timeout=timeout,
-                        progress=transfer_progress)
-    except RuntimeError as exc:
-        if fatal_download_error(exc):
-            raise
-        log.info("Direct source variant unavailable: %s", type(exc).__name__)
-        return False
+                        progress=transfer_progress):
+                return True
+        except RuntimeError as exc:
+            if fatal_download_error(exc):
+                raise
+            log.info("Direct source variant unavailable: %s", type(exc).__name__)
+        if attempt == 0 and alternative is not None and not skip:
+            with _failed_cdn_lock:
+                _failed_cdn_hosts[host] = time.monotonic() + 600
+            log.info("Instagram CDN edge %s failed; using %s", host, INSTAGRAM_MAIN_CDN)
+    return False
 
 
 def download_gallery(url: str, tmpdir: str) -> list[Path]:
@@ -1732,8 +1786,8 @@ def download_gallery(url: str, tmpdir: str) -> list[Path]:
         raise RuntimeError("Post exceeds the configured item limit; nothing was truncated")
     outputs = []
     for index, (_, media_url, meta) in enumerate(entries, 1):
-        media_url = str(media_url).removeprefix("ytdl:")
-        if not safe_remote_url(media_url):
+        media_url = usable_media_url(str(media_url).removeprefix("ytdl:"))
+        if media_url is None:
             raise RuntimeError("Unsafe media destination")
         folder = dest / f"{index:05d}"
         folder.mkdir(exist_ok=True)
@@ -1757,6 +1811,10 @@ def download_gallery(url: str, tmpdir: str) -> list[Path]:
     return [canonical_media_name(path) for path in validate_media_files(outputs)]
 
 
+# Items of one post fetched at the same time (each streams to disk).
+SOURCE_ITEM_WORKERS = max(1, min(int(os.getenv('SOURCE_ITEM_WORKERS', '4') or 4), 8))
+
+
 def download_source_entries(entries: list[dict], dest: Path, referer: str) -> list[Path]:
     from media_io import InvalidMedia
 
@@ -1767,7 +1825,7 @@ def download_source_entries(entries: list[dict], dest: Path, referer: str) -> li
     post_music = []
     includes_visual = any(entry['kind'] != 'audio' for entry in entries)
     expected = tuple(entry['kind'] for entry in entries if not includes_visual or entry['kind'] != 'audio')
-    for index, entry in enumerate(entries):
+    def fetch(index: int, entry: dict):
         # Keep independent soundtracks separate from the ordered visual slots.
         # Exact delivery can include them as documents, and MP3 can use them.
         folder = (dest.parent / "soundtrack" if entry["kind"] == "audio" else dest) / f"source_{index:05d}"
@@ -1778,10 +1836,13 @@ def download_source_entries(entries: list[dict], dest: Path, referer: str) -> li
         tried_item_audio = False
         used_urls = set()
         for variant, fmt in enumerate(entry["formats"]):
-            url = fmt.get("url") or ""
-            if not isinstance(url, str) or url in used_urls or not safe_remote_url(url):
+            listed = fmt.get("url") or ""
+            if not isinstance(listed, str) or listed in used_urls:
                 continue
-            used_urls.add(url)
+            used_urls.add(listed)
+            url = usable_media_url(listed)
+            if url is None:
+                continue
             variant_dir = folder / f'variant_{variant}'
             try:
                 if urlparse(url).path.lower().endswith(('.m3u8', '.mpd')):
@@ -1836,7 +1897,7 @@ def download_source_entries(entries: list[dict], dest: Path, referer: str) -> li
         if completed is None:
             if entry['kind'] == 'audio' and includes_visual:
                 shutil.rmtree(folder, ignore_errors=True)
-                continue
+                return None
             if source_limit:
                 raise source_limit
             raise IncompletePost(f'Incomplete carousel or post: item {index + 1}/{len(entries)} unavailable', expected)
@@ -1844,12 +1905,32 @@ def download_source_entries(entries: list[dict], dest: Path, referer: str) -> li
             for unused in files_in(folder):
                 if unused != completed:
                     unused.unlink()
+        elif silent_fallback and completed != silent_fallback:
+            shutil.rmtree(silent_fallback.parent, ignore_errors=True)
+        return completed
+
+    # Carousel items are independent: fetch a few at once (each streams to
+    # disk), then assemble them in source order. The first failing item, in
+    # source order, is the one reported.
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=max(1, min(SOURCE_ITEM_WORKERS, len(entries) or 1))) as pool:
+        futures = [pool.submit(fetch, index, entry) for index, entry in enumerate(entries)]
+        results = []
+        for future in futures:
+            try:
+                results.append((future.result(), None))
+            except BaseException as exc:  # re-raised below in source order
+                results.append((None, exc))
+    for (completed, error), entry in zip(results, entries):
+        if error is not None:
+            raise error
+        if completed is None:
+            continue
+        if entry['kind'] == 'audio':
             soundtrack.append(completed)
             if entry.get('scope') == 'post':
                 post_music.append(completed)
         else:
-            if silent_fallback and completed != silent_fallback:
-                shutil.rmtree(silent_fallback.parent, ignore_errors=True)
             outputs.append(completed)
     if len(post_music) == 1 and outputs:
         augmented = []
@@ -4104,7 +4185,12 @@ def check_download_budget(progress: dict) -> None:
     _budget_checked_at = time.monotonic()
     if shutil.disk_usage(root).free < 128 * 1024 * 1024:
         raise TransferLimit("Insufficient storage; download stopped")
-    used = sum(p.stat().st_size for p in Path(root).rglob("*") if p.is_file())
+    used = 0
+    for item in Path(root).rglob("*"):
+        # Items downloading at the same time create and remove files meanwhile.
+        with suppress(OSError):
+            if item.is_file():
+                used += item.stat().st_size
     if used > MAX_JOB_BYTES:
         raise TransferLimit("Job storage limit exceeded; download stopped")
 
