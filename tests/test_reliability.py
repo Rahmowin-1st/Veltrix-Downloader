@@ -96,7 +96,8 @@ class MediaFixtures(unittest.TestCase):
             return True
         with patch("bot.safe_remote_url", return_value=True), patch("bot._download_direct_file", side_effect=download):
             files, kind = bot.download_instagram_dedicated("https://www.instagram.com/p/example/", str(self.root), info)
-        self.assertEqual(requested, ["https://cdn.test/high.mp4", "https://cdn.test/photo.png"])
+        # Items download at the same time, so only the delivered order is fixed.
+        self.assertEqual(sorted(requested), ["https://cdn.test/high.mp4", "https://cdn.test/photo.png"])
         self.assertEqual([bot.classify(p) for p in files], ["video", "image"])
 
     def test_partial_carousel_is_not_success(self):
