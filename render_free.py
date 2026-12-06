@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import logging
 import os
+import re
 import shutil
 import sys
 import threading
@@ -148,15 +149,51 @@ def probe_webhook(token: str, expected: str) -> None:
                  info.pending_update_count, recent_error)
 
 
-def keep_awake(url: str, *, sleep=time.sleep, clock=time.monotonic, rounds=None) -> None:
+# Hours (UTC, start inclusive, end exclusive) in which an idle bot stays awake:
+# 03-19 UTC is 08:00-24:00 in Tashkent. Sixteen hours a day is about 500 of the
+# workspace's 750 free instance hours a month; the other free services used about
+# 155 hours a month in December 2026.
+DEFAULT_AWAKE_HOURS = '03-19'
+
+
+def awake_hours() -> tuple[int, int] | None:
+    """The UTC hour window for staying awake while idle, or None.
+
+    KEEP_AWAKE=1 means all day, KEEP_AWAKE=0 never (only while a job runs).
+    Unset, the bot stays awake during KEEP_AWAKE_HOURS (default 03-19 UTC).
+    """
+    mode = os.getenv('KEEP_AWAKE', '').strip().lower()
+    if mode in {'1', 'true', 'always'}:
+        return 0, 24
+    if mode in {'0', 'false', 'off', 'never'}:
+        return None
+    raw = os.getenv('KEEP_AWAKE_HOURS', '').strip() or DEFAULT_AWAKE_HOURS
+    match = re.fullmatch(r'(\d{1,2})\s*-\s*(\d{1,2})', raw)
+    if not match or int(match[1]) > 23 or int(match[2]) > 24 or int(match[1]) == int(match[2]):
+        log.warning('KEEP_AWAKE_HOURS %r is not like 03-19; using %s', raw, DEFAULT_AWAKE_HOURS)
+        match = re.fullmatch(r'(\d+)-(\d+)', DEFAULT_AWAKE_HOURS)
+    return int(match[1]), int(match[2])
+
+
+def in_awake_hours(window: tuple[int, int] | None, hour: int) -> bool:
+    if window is None:
+        return False
+    start, end = window
+    # A window like 22-06 runs past midnight.
+    return start <= hour < end if start < end else hour >= start or hour < end
+
+
+def keep_awake(url: str, *, sleep=time.sleep, clock=time.monotonic, rounds=None, utc_hour=None) -> None:
     """Render Free stops an instance after 15 minutes without inbound requests,
-    which would cut a long download or upload. While a job is queued or running,
-    request the service's own public address every four minutes. KEEP_AWAKE=1
-    also keeps an idle bot warm so the first reply is immediate (this uses the
-    plan's monthly instance hours)."""
+    which would cut a long download or upload and, after a restart, costs about
+    50 s to wake and the caches that make repeat requests instant. While a job is
+    queued or running, request the service's own public address every four
+    minutes; during the awake hours (awake_hours) every ten minutes while idle.
+    Outside them the bot sleeps until the next message wakes it."""
     import httpx
 
-    always = os.getenv('KEEP_AWAKE', '').strip() == '1'
+    window = awake_hours()
+    utc_hour = utc_hour or (lambda: time.gmtime().tm_hour)
     last = None
     while rounds is None or rounds > 0:
         if rounds is not None:
@@ -165,7 +202,8 @@ def keep_awake(url: str, *, sleep=time.sleep, clock=time.monotonic, rounds=None)
         metrics = bot.metric_snapshot()
         busy = metrics.get('active_jobs', 0) + metrics.get('queued_jobs', 0) > 0
         interval = 240 if busy else 600
-        if not (busy or always) or (last is not None and clock() - last < interval):
+        wanted = busy or in_awake_hours(window, utc_hour())
+        if not wanted or (last is not None and clock() - last < interval):
             continue
         try:
             with httpx.Client(timeout=20, trust_env=False, follow_redirects=False) as client:
@@ -221,6 +259,9 @@ def main() -> None:
     webhook_url = f"https://{hostname}/telegram"
     log.info("webhook :%s -> %s", port, webhook_url)
     threading.Thread(target=probe_webhook, args=(token, webhook_url), daemon=True).start()
+    window = awake_hours()
+    log.info('Keep awake while idle: %s', 'never' if window is None else 'all day' if window == (0, 24)
+             else f'{window[0]:02d}:00-{window[1]:02d}:00 UTC')
     threading.Thread(target=keep_awake, args=(f"https://{hostname}/",), daemon=True).start()
     log.info('Large uploads (MTProto, up to 2 GB): %s', 'configured' if bot.mtproto_configured() else 'off')
     if os.getenv('SOURCE_PROBE_UNTIL'):
