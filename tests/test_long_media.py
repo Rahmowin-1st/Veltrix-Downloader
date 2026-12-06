@@ -385,7 +385,7 @@ class KeepAwakeTests(unittest.TestCase):
         real_client = httpx.Client
         clock = iter(range(0, 100000, 60))
         with patch('httpx.Client', side_effect=lambda **kw: real_client(transport=httpx.MockTransport(handle))), \
-                patch.dict('os.environ', {'KEEP_AWAKE': ''}):
+                patch.dict('os.environ', {'KEEP_AWAKE': '0'}):
             with patch('bot.metric_snapshot', return_value={'active_jobs': 0, 'queued_jobs': 0}):
                 render_free.keep_awake('https://bot.test/', sleep=lambda _: None, clock=lambda: next(clock), rounds=3)
             self.assertEqual(requests, [])
@@ -393,6 +393,38 @@ class KeepAwakeTests(unittest.TestCase):
                 render_free.keep_awake('https://bot.test/', sleep=lambda _: None, clock=lambda: next(clock), rounds=6)
         # First round pings, then every four minutes (60 s per round).
         self.assertEqual(requests, ['https://bot.test/', 'https://bot.test/'])
+
+    def test_an_idle_bot_stays_awake_only_in_its_daytime_hours(self):
+        requests = []
+
+        def handle(request):
+            requests.append(request.url.host)
+            return httpx.Response(404)
+
+        real_client = httpx.Client
+        idle = {'active_jobs': 0, 'queued_jobs': 0}
+        for hour, expected in ((4, 2), (18, 2), (19, 0), (2, 0)):
+            requests.clear()
+            clock = iter(range(0, 100000, 60))
+            with patch('httpx.Client', side_effect=lambda **kw: real_client(transport=httpx.MockTransport(handle))), \
+                    patch.dict('os.environ', {'KEEP_AWAKE': '', 'KEEP_AWAKE_HOURS': ''}), \
+                    patch('bot.metric_snapshot', return_value=idle):
+                # Eleven idle minutes: a request at once and again after ten.
+                render_free.keep_awake('https://bot.test/', sleep=lambda _: None, clock=lambda: next(clock),
+                                       rounds=11, utc_hour=lambda: hour)
+            with self.subTest(utc_hour=hour):
+                self.assertEqual(len(requests), expected)
+
+    def test_awake_hours_settings(self):
+        cases = {('', ''): (3, 19), ('1', ''): (0, 24), ('0', '03-19'): None,
+                 ('', '22-06'): (22, 6), ('', 'nonsense'): (3, 19), ('', '07-07'): (3, 19)}
+        for (mode, hours), expected in cases.items():
+            with self.subTest(mode=mode, hours=hours), \
+                    patch.dict('os.environ', {'KEEP_AWAKE': mode, 'KEEP_AWAKE_HOURS': hours}):
+                self.assertEqual(render_free.awake_hours(), expected)
+        self.assertTrue(render_free.in_awake_hours((22, 6), 23))
+        self.assertTrue(render_free.in_awake_hours((22, 6), 5))
+        self.assertFalse(render_free.in_awake_hours((22, 6), 12))
 
 
 if __name__ == '__main__':

@@ -35,7 +35,7 @@ YouTube asks cloud servers to sign in. On Render, add the cookies of a secondary
 
 ## Where it runs
 
-**Render** runs the production bot as a Python web service in Frankfurt. Telegram delivers updates to the webhook and Render downloads and uploads the media, including when your phone is off. The Free plan can cold-start after inactivity, and its local state is temporary. While a job runs, the service keeps itself awake; `KEEP_AWAKE=1` also avoids cold starts when idle.
+**Render** runs the production bot as a Python web service in Frankfurt. Telegram delivers updates to the webhook and Render downloads and uploads the media, including when your phone is off. The Free plan can cold-start after inactivity, and its local state is temporary. While a job runs, the service keeps itself awake, and while idle it stays awake 08:00-24:00 Tashkent time (`KEEP_AWAKE_HOURS`), so daytime requests skip the cold start and repeat requests are sent from saved copies.
 
 | Location | Open |
 | --- | --- |
