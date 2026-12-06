@@ -94,8 +94,8 @@ def dictionaries(document):
             pending.extend(node)
 
 
-def snapchat_modern_video(page: str, requested_id: str) -> dict:
-    """Read the requested Spotlight from JSON-LD or streamed Next.js data."""
+def snapchat_page_documents(page: str) -> list:
+    """JSON-LD blocks and streamed Next.js (React Server Components) records of a page."""
     decoder = json.JSONDecoder()
     documents, chunks = [], []
     for script in re.finditer(r'<script\b([^>]*)>(.*?)</script\s*>', page, re.I | re.S):
@@ -121,7 +121,12 @@ def snapchat_modern_video(page: str, requested_id: str) -> dict:
             documents.append(document)
         except ValueError:
             continue
+    return documents
 
+
+def snapchat_modern_video(page: str, requested_id: str) -> dict:
+    """Read the requested Spotlight from JSON-LD or streamed Next.js data."""
+    documents = snapchat_page_documents(page)
     formats, title = [], ''
     for document in documents:
         for item in dictionaries(document):
@@ -147,6 +152,81 @@ def snapchat_modern_video(page: str, requested_id: str) -> dict:
     formats.sort(key=media_quality, reverse=True)
     return {'id': requested_id, 'url': formats[0]['url'], 'title': title,
             'entries': [{'kind': 'video', 'formats': formats}]}
+
+
+def _snap_sequence(node) -> list | None:
+    sequence = node.get('sequence') if isinstance(node, dict) else None
+    items = sequence.get('items') if isinstance(sequence, dict) else None
+    if isinstance(items, list) and items and all(isinstance(item, dict) and 'src' in item for item in items):
+        return items
+    return None
+
+
+def snapchat_stream_stories(page: str) -> list[dict]:
+    """Stories and highlights of a streamed Snapchat profile or highlight page, in page order.
+
+    Since December 2026 these pages carry no __NEXT_DATA__. A profile lists its
+    highlights as {tile: {id, title}, playback: {kind, sequence: {items}}}; a
+    highlight page as {sequence: {items}, label, storyId}. Each item is
+    {kind: video|image, id, src}.
+    """
+    def in_page_order(node):
+        # dictionaries() walks a stack (last child first); a profile's first
+        # highlight must stay first.
+        pending = [node]
+        while pending:
+            current = pending.pop()
+            if isinstance(current, dict):
+                yield current
+                pending.extend(reversed(list(current.values())))
+            elif isinstance(current, list):
+                pending.extend(reversed(current))
+
+    stories, seen = [], set()
+    for document in snapchat_page_documents(page):
+        for node in in_page_order(document):
+            items = _snap_sequence(node)
+            if items is not None:
+                ident, label = node.get('storyId'), str(node.get('label') or node.get('surface') or '')
+            elif isinstance(node.get('playback'), dict) and (items := _snap_sequence(node['playback'])) is not None:
+                tile = node.get('tile') if isinstance(node.get('tile'), dict) else {}
+                ident, label = tile.get('id'), str(tile.get('title') or node['playback'].get('title') or '')
+            else:
+                continue
+            # A highlight's playback node is reached again on its own, without
+            # the tile that names it: the same items are one story.
+            key = tuple(item.get('id') or item.get('src') for item in items)
+            if key in seen:
+                continue
+            seen.add(key)
+            stories.append({'id': ident if isinstance(ident, str) else None, 'label': label, 'items': items})
+    return stories
+
+
+def snapchat_stream_entries(page: str, requested: str) -> list[dict]:
+    """The requested story, highlight or single snap of a streamed page as media entries.
+
+    requested is the last part of the link: empty or "story"/"highlights" for
+    a profile (its current story, otherwise its first highlight), a highlight
+    ID, or a snap ID.
+    """
+    stories = snapchat_stream_stories(page)
+    if requested in {'', 'story', 'stories', 'highlights'}:
+        current = [story for story in stories if 'highlight' not in story['label'].lower()
+                   and story['id'] is None]
+        chosen = (current or stories)[:1]
+        items = chosen[0]['items'] if chosen else []
+    else:
+        items = next((story['items'] for story in stories if story['id'] == requested), [])
+        if not items:
+            items = [item for story in stories for item in story['items'] if item.get('id') == requested][:1]
+    entries = []
+    for item in items:
+        kind, url = item.get('kind'), item.get('src')
+        if kind not in {'video', 'image'} or not isinstance(url, str) or not url.startswith('https://'):
+            raise RuntimeError('Incomplete story metadata')
+        entries.append({'url': url, 'kind': kind})
+    return entries
 
 
 def instagram_dash_formats(item: dict, media_type: str) -> list[dict]:
