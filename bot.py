@@ -50,7 +50,7 @@ from transfer import TransferLimit
 from vidfetch_provider import VidFetchQuotaExceeded
 
 load_dotenv()
-VERSION = "10.9.0"
+VERSION = "10.9.1"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 TELEGRAM_RELAY_BASE = os.getenv('TELEGRAM_RELAY_BASE', '').strip().rstrip('/')
 if TELEGRAM_RELAY_BASE == '0':
@@ -1249,6 +1249,13 @@ def extract_snapchat_public(url: str) -> dict[str, Any]:
             if not profile or not redirected_profile or profile[1].casefold() != redirected_profile[1].casefold():
                 continue
             entries = snapchat_story_entries(doc, candidate)
+            if not entries:
+                # Profile and highlight pages are streamed (no __NEXT_DATA__) since December 2026.
+                from source_metadata import snapchat_stream_entries
+                requested = (profile[2] or '').strip('/').rsplit('/', 1)[-1]
+                entries = snapchat_stream_entries(response.text, requested)
+                if not entries and not requested:
+                    raise PublicMediaUnavailable('Snapchat profile has no public story or highlight')
             info = {"entries": entries, "title": "Snapchat story"} if entries else {}
         if info:
             metadata_cache_put(f"snapchat:{url}", info)
@@ -2170,6 +2177,9 @@ def friendly_error(platform: str, exc: Exception) -> str:
         return ('YouTube: the bot’s YouTube download allowance is used up for now. Instagram, Snapchat and '
                 'Pinterest links still work; YouTube will work again once the allowance is renewed.')
     if isinstance(exc, PublicMediaUnavailable):
+        if platform == 'snapchat' and 'no public story' in str(exc):
+            return ('Snapchat: this profile has no public story or highlight on the web right now. '
+                    'Send a link to one of its Spotlights or highlights instead.')
         if platform == 'snapchat':
             return ('Snapchat: Snapchat shows this Snap only in the app, not on the web (or it was restricted '
                     'or removed), so it cannot be downloaded. Tip: screen-record it in the Snapchat app and '
