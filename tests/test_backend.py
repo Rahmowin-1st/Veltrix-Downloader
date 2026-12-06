@@ -375,7 +375,25 @@ class BackendTests(unittest.TestCase):
         with patch('bot.fetch_public_page', return_value=response) as fetch:
             info = bot.extract_snapchat_public(url)
         self.assertEqual(info['entries'], [{'url': 'https://cf-st.sc-cdn.net/d/wanted.mp4', 'kind': 'video'}])
-        fetch.assert_called_once_with(url)
+        fetch.assert_called_once_with(url, accept_status=(404,))
+
+    def test_snapchat_app_only_spotlight_answered_with_404_is_explained(self):
+        # Snapchat answers an app-only Spotlight with HTTP 404 and a page that
+        # marks it unavailable; the upNext items on it are other people's Snaps.
+        snap = 'W7_EDlXWTBiXAEEniNoMPwAAYa2Nla3R0cHRtAaIwH1hDAaIwH1gxAAAAAA'
+        url = f'https://www.snapchat.com/@xdj-gurlll/spotlight/{snap}'
+        page = (f'<link rel="canonical" href="{url}"/>'
+                '<section data-testid="spotlight-scaffold" data-resolved="unavailable">'
+                '<p>This Snap isn&#x27;t available on web</p></section>'
+                '<script>{"upNext":{"items":[{"snapId":"W7_other","videoUrl":'
+                '"https://bolt-gcdn.sc-cdn.net/y/other.27.IRZXSOY"}]}}</script>')
+        response = httpx.Response(404, text=page, request=httpx.Request('GET', url))
+        with patch('bot.fetch_public_page', return_value=response), patch('bot.snapchat_lookup', return_value={}), \
+                patch('bot._metadata_cache', {}):
+            with self.assertRaises(bot.PublicMediaUnavailable):
+                bot.extract_snapchat_public(url)
+        reply = bot.friendly_error('snapchat', bot.PublicMediaUnavailable('Snapchat Spotlight unavailable'))
+        self.assertIn('only in the app', reply)
 
     def test_snapchat_preload_rejects_different_nextjs_post(self):
         page = ('<script id="__NEXT_DATA__" type="application/json">'

@@ -50,7 +50,7 @@ from transfer import TransferLimit
 from vidfetch_provider import VidFetchQuotaExceeded
 
 load_dotenv()
-VERSION = "10.8.0"
+VERSION = "10.8.1"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 TELEGRAM_RELAY_BASE = os.getenv('TELEGRAM_RELAY_BASE', '').strip().rstrip('/')
 if TELEGRAM_RELAY_BASE == '0':
@@ -1208,7 +1208,9 @@ def extract_snapchat_public(url: str) -> dict[str, Any]:
         candidates.append(f"https://www.snapchat.com/spotlight/{snap_id}/embed")
     for candidate in dict.fromkeys(candidates):
         try:
-            response = fetch_public_page(candidate)
+            # An app-only Spotlight comes back as HTTP 404 with a page that
+            # marks it unavailable on the web; read it to say so exactly.
+            response = fetch_public_page(candidate, accept_status=(404,))
         except (httpx.HTTPError, RuntimeError):
             continue
         page_url = str(response.url)
@@ -4195,17 +4197,19 @@ def check_download_budget(progress: dict) -> None:
         raise TransferLimit("Job storage limit exceeded; download stopped")
 
 
-def fetch_public_page(url: str, *, extra_headers: dict[str, str] | None = None) -> httpx.Response:
+def fetch_public_page(url: str, *, extra_headers: dict[str, str] | None = None,
+                      accept_status: tuple[int, ...] = ()) -> httpx.Response:
     for attempt in range(3):
         try:
-            return _fetch_public_page_once(url, extra_headers=extra_headers)
+            return _fetch_public_page_once(url, extra_headers=extra_headers, accept_status=accept_status)
         except httpx.TransportError:
             if attempt == 2:
                 raise
             time.sleep(2 ** attempt)
 
 
-def _fetch_public_page_once(url: str, *, extra_headers: dict[str, str] | None = None) -> httpx.Response:
+def _fetch_public_page_once(url: str, *, extra_headers: dict[str, str] | None = None,
+                            accept_status: tuple[int, ...] = ()) -> httpx.Response:
     current = url
     with httpx.Client(headers={**request_headers(url), **(extra_headers or {})}, follow_redirects=False, timeout=25,
                       proxy=PROXY or None, trust_env=False) as client:
@@ -4216,7 +4220,8 @@ def _fetch_public_page_once(url: str, *, extra_headers: dict[str, str] | None = 
                 if response.status_code in {301, 302, 303, 307, 308}:
                     current = urljoin(current, response.headers.get("location", ""))
                     continue
-                response.raise_for_status()
+                if response.status_code not in accept_status:
+                    response.raise_for_status()
                 chunks, size = [], 0
                 for chunk in response.iter_bytes():
                     size += len(chunk)
